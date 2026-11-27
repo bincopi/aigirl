@@ -11,7 +11,6 @@
 - `memory_versions`：每次更新、确认、纠错和遗忘前的快照。
 - `memory_relations`：记忆之间的关系，目前用于“纠正”关系。
 - `conversations` / `messages`：服务端原始对话。
-- `memory_extraction_runs`：预留的记忆提取运行记录。
 - `character_state` / `relationship_state`：角色和关系状态预留表。
 
 `relationship_state` 当前保存好感度、阶段、每日变化上限和最近一次变化原因。

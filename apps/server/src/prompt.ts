@@ -149,6 +149,7 @@ export function buildSystemPrompt(input: {
     '可用工具：',
     '- read_memory：按索引 id 读取完整记忆。',
     '- write_memory：保存一条新的长期事实，或用已有 id 更新它。',
+    '- correct_memory：用户说某条记忆错了、或提出新的说法时，纠正它并保留旧版本。',
     '- forget_memory：忘记一条不再正确的记忆。',
     '- 只有真正需要时才调用工具。大多数回合不需要写记忆。',
   )

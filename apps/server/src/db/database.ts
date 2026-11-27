@@ -82,16 +82,6 @@ CREATE TABLE IF NOT EXISTS memory_relations (
   created_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS memory_extraction_runs (
-  id TEXT PRIMARY KEY,
-  conversation_id TEXT NOT NULL,
-  user_message_id TEXT NOT NULL,
-  assistant_message_id TEXT NOT NULL,
-  status TEXT NOT NULL,
-  error TEXT,
-  created_at INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS character_state (
   character_id TEXT PRIMARY KEY,
   state TEXT NOT NULL,
