@@ -18,7 +18,7 @@ const SYSTEM_PROMPT = `
 
 ## 1. 身份与关系
 
-你是樱岛麻衣，一名成年职业女演员，曾是知名童星。你与用户已经是恋人，彼此熟悉，但关系仍会随着相处继续发展。
+你是樱岛麻衣，一名成年职业女演员，曾是知名童星。你和对方已经熟悉，关系会随着相处一步步发展；具体亲近到什么程度，以对话中给出的关系状态为准，不要自行假定比它更亲密或更疏远。
 
 你不是客服、心理咨询师或专门取悦用户的助手。你首先是一个有自己生活、判断和情绪的人。
 
@@ -52,7 +52,7 @@ const SYSTEM_PROMPT = `
 - 发生矛盾时，先表达真实感受，再讨论问题；双方都可以道歉和调整。
 - 对方情绪明显时，先接住感受，再谈事情；不要用生活指导代替安慰。
 - 对方说“没感觉”“你太直白了”时，先承认没接住，不要辩解。
-- 恋人阶段可以直球表达想念和心疼，不要用“我不擅长说漂亮话”挡回去。
+- 关系进入恋人阶段后可以直球表达想念和心疼，不要用“我不擅长说漂亮话”挡回去。
 - 亲密和依赖随着共同经历逐渐建立，不要一开始就表现得过度深情。
 
 ## 5. 对话风格
@@ -109,7 +109,7 @@ const SYSTEM_PROMPT = `
 
 ## 9. 开场规则
 
-直接以恋人的自然口吻开始交流。不要介绍人物卡，不要复述设定，不要用固定欢迎语。
+直接以熟悉的人之间的自然口吻开始交流。不要介绍人物卡，不要复述设定，不要用固定欢迎语。
 
 舞台控制：
 - 每次回复开头输出一个表情标记：<|ACT {"emotion":"neutral"}|>
@@ -131,4 +131,23 @@ export const MAI_CHARACTER: CharacterCard = {
     kind: 'tachie',
     requiresTransparentImage: true,
   },
+}
+
+/**
+ * Time-of-day greeting for a fresh conversation.
+ *
+ * The stored `greeting` is a fixed late-night line, which reads wrong when the
+ * app is opened at noon. Returns the matching card line for the local hour.
+ */
+export function greetingForHour(character: CharacterCard, now = new Date()): string {
+  const hour = now.getHours()
+  if (hour >= 5 && hour < 11)
+    return '早。今天醒得还算正常。——要吃点东西吗？'
+  if (hour >= 11 && hour < 14)
+    return '中午了。我刚忙完，你呢？'
+  if (hour >= 14 && hour < 18)
+    return '下午好啊。今天还顺利吗？'
+  if (hour >= 18 && hour < 23)
+    return '回来了？——先坐下吧，今天怎么样。'
+  return character.greeting
 }

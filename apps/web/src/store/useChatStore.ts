@@ -2,7 +2,7 @@ import { create } from 'zustand'
 
 import type { ChatMessage, ConversationContext, EmotionName } from '@aigirl/shared'
 
-import { DEFAULT_EMOTION, MAI_CHARACTER, normalizeAssistantText, pruneContext } from '@aigirl/shared'
+import { DEFAULT_EMOTION, MAI_CHARACTER, greetingForHour, normalizeAssistantText, pruneContext } from '@aigirl/shared'
 
 import { compactContext, streamChat } from '../lib/api'
 import { localConversationStore } from '../lib/conversation'
@@ -23,7 +23,7 @@ function createMessage(role: ChatMessage['role'], content: string): ChatMessage 
 }
 
 function initialMessages(): ChatMessage[] {
-  return [createMessage('assistant', MAI_CHARACTER.greeting)]
+  return [createMessage('assistant', greetingForHour(MAI_CHARACTER))]
 }
 
 interface ChatState {
