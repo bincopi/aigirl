@@ -2,7 +2,7 @@ import { create } from 'zustand'
 
 import type { ChatMessage, ConversationContext, EmotionName } from '@aigirl/shared'
 
-import { DEFAULT_EMOTION, MAI_CHARACTER, normalizeAssistantText } from '@aigirl/shared'
+import { DEFAULT_EMOTION, MAI_CHARACTER, normalizeAssistantText, pruneContext } from '@aigirl/shared'
 
 import { compactContext, streamChat } from '../lib/api'
 import { localConversationStore } from '../lib/conversation'
@@ -68,12 +68,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
   async hydrate() {
     if (get().hydrated)
       return
-    const [stored, context] = await Promise.all([
+    const [stored, loadedContext] = await Promise.all([
       localConversationStore.load(),
       localConversationContextStore.load(),
     ])
     const conversationId = getOrCreateConversationId()
     const messages = stored.length > 0 ? stored : initialMessages()
+    // Drop covered ids for messages that are no longer persisted, so a legacy
+    // oversized list cannot lock the chat into a permanent validation error.
+    const context = pruneContext(loadedContext, messages) ?? null
     set({
       messages,
       conversationId,
@@ -83,6 +86,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })
     if (stored.length === 0)
       await localConversationStore.save(messages)
+    if (context && context !== loadedContext)
+      await localConversationContextStore.save(context)
   },
 
   async send(content) {
@@ -152,7 +157,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       try {
         await streamChat({
           messages: history,
-          context: get().context,
+          context: pruneContext(get().context, history) ?? null,
           conversationId: get().conversationId,
           assistantMessageId: assistantMessage.id,
           model: settings.modelOverride,

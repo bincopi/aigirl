@@ -8,7 +8,12 @@ import type {
   MemoryStore,
 } from '@aigirl/shared'
 
-import { estimateMessagesTokens, estimateTokens } from '@aigirl/shared'
+import {
+  estimateMessagesTokens,
+  estimateTokens,
+  getMessageKey,
+  pruneCoveredMessageIds,
+} from '@aigirl/shared'
 
 import {
   buildCompactionUserPrompt,
@@ -54,10 +59,6 @@ interface ContextCompactorOptions {
 interface KeyedMessage extends ChatHistoryMessage {
   key: string
   originalIndex: number
-}
-
-export function getMessageKey(message: ChatHistoryMessage, index: number): string {
-  return message.id ?? `${index}:${message.role}:${message.createdAt ?? 0}`
 }
 
 function emptyContext(): ConversationContext {
@@ -241,7 +242,7 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
     return {
       context: {
         summary,
-        coveredMessageIds,
+        coveredMessageIds: pruneCoveredMessageIds(coveredMessageIds, input.messages),
         version: context.version + 1,
         estimatedTokens,
         updatedAt: Date.now(),

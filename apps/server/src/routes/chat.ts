@@ -2,10 +2,9 @@ import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 
-import { estimateMessagesTokens, estimateTokens, normalizeAssistantText } from '@aigirl/shared'
+import { estimateMessagesTokens, estimateTokens, getMessageKey, normalizeAssistantText, pruneContext } from '@aigirl/shared'
 
 import { character } from '../character'
-import { getMessageKey } from '../context/compactor'
 import { env } from '../env'
 import { buildSystemPrompt, formatMessageTimestamp } from '../prompt'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
@@ -64,6 +63,9 @@ export function createChatRoute(
     }
 
     const storedMessages = hydrateStoredMessages(parsed.data.messages)
+    // Drop covered ids whose messages already left the payload, so legacy
+    // oversized lists recover instead of failing every request.
+    const requestContext = pruneContext(parsed.data.context, parsed.data.messages)
     const latestUser = [...storedMessages].reverse().find(message => message.role === 'user')
     let latestUserIndex = -1
     for (let index = storedMessages.length - 1; index >= 0; index -= 1) {
@@ -130,7 +132,7 @@ export function createChatRoute(
     const autoCompact = env.AUTO_COMPACT && (parsed.data.autoCompact ?? true)
     const inspection = compactor.inspect({
       messages: parsed.data.messages,
-      context: parsed.data.context,
+      context: requestContext,
       basePromptTokens,
       autoCompact,
     })
@@ -145,7 +147,7 @@ export function createChatRoute(
       })
 
       try {
-        let context = parsed.data.context
+        let context = requestContext
         let warning: string | undefined
         let warningEmitted = false
 
@@ -160,7 +162,7 @@ export function createChatRoute(
 
           const result = await compactor.compact({
             messages: parsed.data.messages,
-            context: parsed.data.context,
+            context: requestContext,
             basePromptTokens,
             autoCompact,
           })
