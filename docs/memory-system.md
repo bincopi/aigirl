@@ -14,6 +14,8 @@
 - `character_state` / `relationship_state`：角色和关系状态预留表。
 
 `relationship_state` 当前保存好感度、阶段、每日变化上限和最近一次变化原因。
+`relationship_shifts` 记录每次真正生效的增减（时间、原因、变化量），仅供服务端
+组装提示词时做“最近关系氛围”参考，不通过 API 暴露给前端。
 
 ## 记忆字段
 

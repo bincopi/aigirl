@@ -32,8 +32,8 @@ export function RelationshipSettings() {
   return (
     <section className="settings-section">
       <div className="settings-section-head">
-        <h3>关系与好感度</h3>
-        <p>好感度只随有意义的互动缓慢变化，不按聊天时长或刷屏上涨。</p>
+        <h3>关系</h3>
+        <p>关系只随有意义的互动缓慢变化，不按聊天时长或刷屏上涨。这里只显示大概到了哪一步，具体的亲近感从对话里感受就好。</p>
       </div>
 
       {error && <div className="inline-banner is-error">{error}</div>}
@@ -42,18 +42,6 @@ export function RelationshipSettings() {
         <div className="affinity-card-head">
           <span className="affinity-heart"><Heart size={17} /></span>
           <span className="affinity-stage">{relationship.stageLabel}</span>
-          <span className="affinity-number">
-            {relationship.affinity}
-            <small>/100</small>
-          </span>
-        </div>
-        <div className="affinity-bar" aria-hidden="true">
-          <i style={{ width: `${relationship.affinity}%` }} />
-        </div>
-        <div className="affinity-meta">
-          最近变化：
-          {relationship.lastDelta > 0 ? `+${relationship.lastDelta}` : relationship.lastDelta}
-          {relationship.lastReason ? ` · ${relationship.lastReason}` : ''}
         </div>
       </div>
 

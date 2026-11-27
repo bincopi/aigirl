@@ -94,6 +94,21 @@ CREATE TABLE IF NOT EXISTS relationship_state (
   updated_at INTEGER NOT NULL
 );
 
+-- Internal only: each meaningful shift in the relationship, newest last.
+-- Never exposed in the UI. Used to give the model a sense of recent history
+-- ("you had a small friction yesterday") instead of a bare score.
+CREATE TABLE IF NOT EXISTS relationship_shifts (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  delta INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  affinity_after INTEGER NOT NULL,
+  occurred_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_relationship_shifts_character_time
+  ON relationship_shifts(character_id, occurred_at DESC);
+
 CREATE TABLE IF NOT EXISTS life_clock (
   character_id TEXT PRIMARY KEY,
   simulated_at INTEGER NOT NULL,

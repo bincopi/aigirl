@@ -105,9 +105,11 @@ describe('buildSystemPrompt', () => {
       },
     })
 
-    expect(prompt).toContain('70/100（恋人）')
+    expect(prompt).toContain('当前程度：恋人')
     expect(prompt).toContain('偶尔撒娇')
-    expect(prompt).toContain('不要在回复里主动报好感度')
+    expect(prompt).toContain('不要在回复里主动报任何数字')
+    // The numeric score must never reach the model as a number to recite.
+    expect(prompt).not.toContain('70/100')
   })
 
   it('prioritizes emotional attunement before advice', () => {
@@ -162,5 +164,34 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('生活状态规则')
     expect(prompt).toContain('不要提前说还没发生的事')
     expect(prompt).toContain('正在新剧拍摄')
+  })
+})
+
+describe('relationship history in the prompt', () => {
+  it('renders recent shifts as atmosphere, not scores', () => {
+    const now = new Date('2026-11-27T21:00:00+08:00').getTime()
+    const prompt = buildSystemPrompt({
+      character: MAI_CHARACTER,
+      memories: [],
+      relationship: {
+        affinity: 57,
+        stage: 'close',
+        stageLabel: '亲近',
+        lastDelta: 2,
+        lastReason: '用户分享了重要情绪',
+        updatedAt: now,
+      },
+      relationshipHistory: [
+        '最近你们之间的变化（只是氛围，不要复述，也不要提分数）：',
+        '- 昨天，因为用户分享了重要情绪，关系缓和了一点。',
+        '- 这些已经在日常里消化了，不要主动提起，只在自然的时候让语气承接。',
+      ].join('\n'),
+      now: new Date(now),
+    })
+
+    expect(prompt).toContain('最近你们之间的变化')
+    expect(prompt).toContain('因为用户分享了重要情绪')
+    // No raw numbers anywhere in the relationship block.
+    expect(prompt).not.toContain('57/100')
   })
 })

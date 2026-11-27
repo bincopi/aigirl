@@ -52,4 +52,36 @@ describe('SqliteRelationshipStore', () => {
       store.applyDelta('mai', -3, '重复负面事件', now + 1000 + index)
     expect(store.get('mai').affinity).toBe(45)
   })
+
+  it('records each real shift, newest first, and skips no-ops', async () => {
+    const store = await createStore()
+    const now = new Date('2026-11-25T12:00:00+08:00').getTime()
+
+    expect(store.recentShifts('mai')).toEqual([])
+
+    store.applyDelta('mai', 2, '用户分享了重要情绪', now)
+    store.applyDelta('mai', -1, '回得有点敷衍', now + 1000)
+    // The daily cap is ±10; after the two shifts above the daily total is 1, so
+    // three more +3 requests land exactly on the cap and the last two are no-ops.
+    for (let index = 0; index < 5; index += 1)
+      store.applyDelta('mai', 3, '重复夸奖', now + 2000 + index)
+
+    const shifts = store.recentShifts('mai', 6)
+    expect(shifts).toHaveLength(5)
+    expect(shifts.at(-1)?.reason).toBe('用户分享了重要情绪')
+    expect(shifts.at(-1)?.delta).toBe(2)
+    expect(shifts.at(-1)?.affinityAfter).toBe(57)
+    expect(shifts[0]?.occurredAt).toBeGreaterThan(shifts.at(-1)?.occurredAt ?? 0)
+    // Every logged shift actually moved the score.
+    expect(shifts.every(shift => shift.delta !== 0)).toBe(true)
+  })
+
+  it('bounds recentShifts by the requested limit', async () => {
+    const store = await createStore()
+    const now = new Date('2026-11-25T12:00:00+08:00').getTime()
+    for (let index = 0; index < 3; index += 1)
+      store.applyDelta('mai', 1, `互动 ${index}`, now + index * 1000)
+
+    expect(store.recentShifts('mai', 2)).toHaveLength(2)
+  })
 })

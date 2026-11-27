@@ -36,12 +36,8 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
           {EMOTION_LABELS[emotion]}
         </div>
         {relationship && (
-          <div className="relationship-chip" title="好感度会随有意义的互动缓慢变化">
+          <div className="relationship-chip" title="关系会随有意义的互动缓慢变化">
             <span>关系 · {relationship.stageLabel}</span>
-            <span className="relationship-meter" aria-hidden="true">
-              <i style={{ width: `${relationship.affinity}%` }} />
-            </span>
-            <span className="relationship-value">{relationship.affinity}</span>
           </div>
         )}
       </header>

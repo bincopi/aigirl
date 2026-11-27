@@ -51,6 +51,22 @@ function parseState(raw: string, now: number): StoredRelationship {
   }
 }
 
+export interface RelationshipShift {
+  id: string
+  delta: number
+  reason: string
+  affinityAfter: number
+  occurredAt: number
+}
+
+interface ShiftRow {
+  id: string
+  delta: number
+  reason: string
+  affinity_after: number
+  occurred_at: number
+}
+
 export class SqliteRelationshipStore {
   constructor(private readonly db: DatabaseSync) {}
 
@@ -65,6 +81,30 @@ export class SqliteRelationshipStore {
       lastReason: state.lastReason,
       updatedAt: state.updatedAt,
     }
+  }
+
+  /**
+   * Recent meaningful shifts, newest first.
+   *
+   * Internal only; this feeds the model's sense of what has been happening
+   * between them. It is never returned to the browser.
+   */
+  recentShifts(characterId: string, limit = 6): RelationshipShift[] {
+    const rows = this.db.prepare(`
+      SELECT id, delta, reason, affinity_after, occurred_at
+      FROM relationship_shifts
+      WHERE character_id = ?
+      ORDER BY occurred_at DESC
+      LIMIT ?
+    `).all(characterId, limit) as unknown as ShiftRow[]
+
+    return rows.map(row => ({
+      id: row.id,
+      delta: row.delta,
+      reason: row.reason,
+      affinityAfter: row.affinity_after,
+      occurredAt: row.occurred_at,
+    }))
   }
 
   applyDelta(
@@ -87,6 +127,22 @@ export class SqliteRelationshipStore {
     state.lastReason = reason.trim().slice(0, 200)
     state.updatedAt = now
     this.writeState(characterId, state)
+
+    // Only record a shift that actually moved the score: the daily cap can turn
+    // a request into a no-op, and those would be noise in the model's history.
+    if (actualDelta !== 0) {
+      this.db.prepare(`
+        INSERT INTO relationship_shifts (id, character_id, delta, reason, affinity_after, occurred_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        crypto.randomUUID(),
+        characterId,
+        actualDelta,
+        state.lastReason,
+        state.affinity,
+        now,
+      )
+    }
 
     const stage = relationshipStageForAffinity(state.affinity)
     return {

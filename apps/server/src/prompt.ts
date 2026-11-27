@@ -95,7 +95,10 @@ export function buildSystemPrompt(input: {
   lastInteractionAt?: number | undefined
   elapsedMs?: number | undefined
   relationship?: RelationshipSnapshot | undefined
+  /** Life state snapshot from the life system, already formatted for the prompt. */
   lifeContext?: string | undefined
+  /** Recent relationship history, written as atmosphere rather than numbers. */
+  relationshipHistory?: string | undefined
 }): string {
   const name = input.userName?.trim() || '你'
   const now = input.now ?? new Date()
@@ -177,12 +180,16 @@ export function buildSystemPrompt(input: {
     parts.push(
       '',
       '关系状态（只影响语气，不影响事实判断和边界）：',
-      `- 当前好感度：${relationship.affinity}/100（${relationship.stageLabel}）`,
+      `- 当前程度：${relationship.stageLabel}`,
       `- 语气：${tone}`,
       '- 越亲近，越要让他感觉到被在乎，而不是被管理，也不是随叫随到的客服。关系阶段不是冷淡的借口。',
-      '- 好感度只随有意义的互动缓慢变化，不要因为普通礼貌、重复示爱或刷屏而表现得过度亲密。',
-      '- 不要在回复里主动报好感度数字或解释关系系统。',
+      '- 亲密度只随有意义的互动缓慢变化，不要因为普通礼貌、重复示爱或刷屏而表现得过分亲密。',
+      '- 不要在回复里主动报任何数字，也不要解释关系系统。',
     )
+
+    if (input.relationshipHistory?.trim()) {
+      parts.push('', input.relationshipHistory.trim())
+    }
   }
 
   parts.push('', formatMemoryIndex(input.memories))

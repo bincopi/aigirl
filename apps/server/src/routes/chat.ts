@@ -7,6 +7,7 @@ import { estimateRequestTokens, getMessageKey, normalizeAssistantText, pruneCont
 import { character } from '../character'
 import { env } from '../env'
 import { buildSystemPrompt, formatMessageTimestamp } from '../prompt'
+import { formatRelationshipShifts } from '../relationship/shifts'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
 
 import type { EmotionName, MemoryEntry, MemoryStore } from '@aigirl/shared'
@@ -104,8 +105,13 @@ export function createChatRoute(
       text: latestUser?.content ?? '',
       limit: 8,
     })).map(item => item.memory)
-    const relationship = relationshipStore.get(character.id)
     const now = new Date()
+    const relationship = relationshipStore.get(character.id)
+    // Internal only: the model gets a sense of recent change, never the score.
+    const relationshipHistory = formatRelationshipShifts({
+      shifts: relationshipStore.recentShifts(character.id, 6),
+      now: now.getTime(),
+    })
     let lifeContext: string | undefined
     try {
       lifeContext = lifeEngine.getContext(now)
@@ -123,6 +129,7 @@ export function createChatRoute(
       elapsedMs,
       relationship,
       lifeContext,
+      relationshipHistory,
     })
     const basePromptTokens = estimateRequestTokens({
       systemPrompt: baseSystemPrompt,
@@ -224,6 +231,7 @@ export function createChatRoute(
           elapsedMs,
           relationship,
           lifeContext,
+          relationshipHistory,
         })
         const covered = new Set(context?.coveredMessageIds ?? [])
         let modelMessages = parsed.data.messages.filter((message, index) => (
