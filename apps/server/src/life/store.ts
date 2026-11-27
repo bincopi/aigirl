@@ -304,6 +304,24 @@ export class LifeStore {
     return rows.map(rowToEvent)
   }
 
+  /**
+   * Recent finished days with a non-empty summary, newest first.
+   *
+   * This is what lets her answer "这几天你都干嘛了" after the app has been
+   * closed for a while: the state numbers come from today, the narrative comes
+   * from these stored daily summaries.
+   */
+  listRecentDaySummaries(beforeDate: string, limit = 2): Array<{ date: string, summary: string }> {
+    const rows = this.db.prepare(`
+      SELECT date, summary
+      FROM life_days
+      WHERE character_id = ? AND date < ? AND status = 'simulated' AND summary != ''
+      ORDER BY date DESC
+      LIMIT ?
+    `).all(this.characterId, beforeDate, limit) as unknown as Array<{ date: string, summary: string }>
+    return rows.map(row => ({ date: row.date, summary: row.summary }))
+  }
+
   listDueEvents(date: string, cutoff: number): LifeEvent[] {
     const rows = this.db.prepare(`
       SELECT id, date, start_at, end_at, kind, title, summary, outcome,

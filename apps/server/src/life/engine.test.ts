@@ -83,4 +83,18 @@ describe('life engine', () => {
     expect(afternoon.context).toContain(outcome)
     expect(estimateTokens(afternoon.context)).toBeLessThan(400)
   })
+
+  it('remembers the last few days after a long offline gap', () => {
+    const { engine } = createEngine()
+    // First visit, then come back four days later: the middle days are caught up.
+    engine.advanceTo(new Date('2026-11-23T09:00:00+08:00'))
+    const snapshot = engine.getToday(new Date('2026-11-27T10:00:00+08:00'))
+
+    expect(snapshot.pastDays?.length).toBeGreaterThan(0)
+    expect(snapshot.pastDays?.[0]?.date).toBe('2026-11-26')
+    expect(snapshot.context).toContain('这几天')
+    expect(snapshot.context).toContain('昨天')
+    // Still within the injected-life budget.
+    expect(estimateTokens(snapshot.context)).toBeLessThan(470)
+  })
 })

@@ -73,5 +73,6 @@ export interface LifeTodaySnapshot {
   upcoming: LifeScheduleBlock[]
   recentEvents: LifeEvent[]
   threads: LifeThread[]
+  pastDays?: Array<{ date: string, summary: string }> | undefined
   context: string
 }

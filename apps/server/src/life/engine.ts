@@ -103,6 +103,18 @@ function applyEvent(state: LifeState, event: LifeEvent, now: number): void {
   state.updatedAt = now
 }
 
+function relativeDayLabel(date: string, today: string): string {
+  const dayMs = 86_400_000
+  const diff = Math.round((dateKeyToTimestamp(today) - dateKeyToTimestamp(date)) / dayMs)
+  if (diff === 1)
+    return '昨天'
+  if (diff === 2)
+    return '前天'
+  if (diff > 2 && diff <= 7)
+    return `${diff} 天前`
+  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
+}
+
 function buildContext(input: {
   now: number
   state: LifeState
@@ -110,6 +122,8 @@ function buildContext(input: {
   upcoming: LifeScheduleBlock[]
   recentEvents: LifeEvent[]
   threads: LifeThread[]
+  pastDays?: Array<{ date: string, summary: string }> | undefined
+  today?: string | undefined
 }): string {
   const current = input.current
   const activity = current
@@ -133,8 +147,29 @@ function buildContext(input: {
     `- 最近在忙：${thread}。`,
   ]
 
+  if (input.pastDays?.length && input.today) {
+    const review = input.pastDays
+      .map((day) => {
+        // Stored summaries join outcomes with "；"; dedupe and normalize the
+        // tail so the line does not end up with "。；" or repeated phrases.
+        const parts = [...new Set(
+          day.summary
+            .split(/[；;]/)
+            .map(part => part.trim().replace(/[。；;]+$/, ''))
+            .filter(Boolean),
+        )]
+        if (parts.length === 0)
+          return ''
+        return `${relativeDayLabel(day.date, input.today as string)}${parts.join('、')}`
+      })
+      .filter(Boolean)
+      .join('；')
+    if (review)
+      lines.push(`- 这几天：${review}。`)
+  }
+
   let text = lines.join('\n')
-  while (estimateTokens(text) > 350 && lines.length > 3) {
+  while (estimateTokens(text) > 420 && lines.length > 3) {
     lines.pop()
     text = lines.join('\n')
   }
@@ -224,6 +259,7 @@ export class LifeEngine {
       .sort((left, right) => right.endAt - left.endAt)
       .slice(0, 2)
     const threads = this.store.listActiveThreads()
+    const pastDays = this.store.listRecentDaySummaries(date, 2)
 
     return {
       clock,
@@ -234,7 +270,8 @@ export class LifeEngine {
       upcoming,
       recentEvents,
       threads,
-      context: buildContext({ now: nowMs, state, current, upcoming, recentEvents, threads }),
+      pastDays,
+      context: buildContext({ now: nowMs, state, current, upcoming, recentEvents, threads, pastDays, today: date }),
     }
   }
 
