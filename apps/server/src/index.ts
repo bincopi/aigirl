@@ -71,8 +71,9 @@ const app = createApp({
 serve({
   fetch: app.fetch,
   port: env.PORT,
+  hostname: env.HOST,
 }, (info) => {
-  console.log(`Aigirl server listening on http://localhost:${info.port}`)
+  console.log(`Aigirl server listening on http://${env.HOST === '127.0.0.1' ? 'localhost' : env.HOST}:${info.port}`)
   console.log(env.OPENAI_API_KEY ? `Model: ${env.OPENAI_MODEL}` : 'Model: not configured (set OPENAI_API_KEY in .env)')
   console.log('Memory store: data/memory.db')
 })

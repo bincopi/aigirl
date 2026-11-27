@@ -12,6 +12,9 @@ const envSchema = z.object({
   OPENAI_MODEL: z.string().trim().min(1).default('gpt-4o-mini'),
   OPENAI_PROXY_URL: z.string().trim().optional(),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  // Loopback by default: the API has no auth and can clear memory, so it must
+  // not be reachable from the local network unless explicitly opted in.
+  HOST: z.string().trim().min(1).default('127.0.0.1'),
   ENABLE_MEMORY_TOOLS: z.string().trim().default('true').transform(value => value !== 'false'),
   AUTO_COMPACT: z.string().trim().default('true').transform(value => value !== 'false'),
   CONTEXT_BUDGET_TOKENS: z.coerce.number().int().min(1000).max(200000).default(12000),
