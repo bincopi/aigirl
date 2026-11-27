@@ -15,6 +15,8 @@
 
 ## 快速开始
 
+需要 **Node.js 24 或更高**。记忆库使用 `node:sqlite`，它在 Node 22 上仍是实验特性、需要额外启动参数，Node 24 起稳定。版本不符时启动会直接报找不到 `node:sqlite`。
+
 ```powershell
 npm install
 Copy-Item .env.example .env
@@ -27,6 +29,8 @@ OPENAI_API_KEY=你的密钥
 OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-4o-mini
 PORT=8787
+# 默认只监听本机。改成 0.0.0.0 会让局域网里其他人也能调用接口（接口没有鉴权）。
+HOST=127.0.0.1
 ENABLE_MEMORY_TOOLS=true
 
 # 上下文压缩
