@@ -67,7 +67,7 @@ describe('MemoryExtractor', () => {
     })
 
     const saved = await extractor.extract({
-      userMessage: { id: 'u1', content: '我喜欢郁金香。', createdAt: 123456789 },
+      userMessage: { id: 'u1', content: '我喜欢郁金香，尤其是浅粉色的那种。', createdAt: 123456789 },
       assistantMessage: { id: 'a1', content: '记住了。' },
     })
 
@@ -101,7 +101,7 @@ describe('MemoryExtractor', () => {
     })
 
     await extractor.extract({
-      userMessage: { id: 'u2', content: '我最近辞职了，所以不用早起。' },
+      userMessage: { id: 'u2', content: '我最近辞职了，所以这段时间都不用早起。' },
       assistantMessage: { id: 'a2', content: '那先好好休息。' },
     })
 
@@ -128,7 +128,7 @@ describe('MemoryExtractor', () => {
     })
 
     const input = {
-      userMessage: { id: 'u3', content: '我的 API Key 不能保存。' },
+      userMessage: { id: 'u3', content: '我的 API Key 是 abc123，这个千万别保存下来。' },
       assistantMessage: { id: 'a3', content: '这个不要记。' },
     }
     await extractor.extract(input)
@@ -147,11 +147,11 @@ describe('MemoryExtractor', () => {
       maxCandidates: 3,
     })
     await normalExtractor.extract({
-      userMessage: { id: 'u4', content: '我下周一考试。' },
+      userMessage: { id: 'u4', content: '我下周一有一场很重要的资格考试要参加。' },
       assistantMessage: { id: 'a4', content: '别熬太晚。' },
     })
     await normalExtractor.extract({
-      userMessage: { id: 'u5', content: '我下周一考试。' },
+      userMessage: { id: 'u5', content: '我下周一有一场很重要的资格考试要参加。' },
       assistantMessage: { id: 'a5', content: '知道了。' },
     })
     expect(await store.list()).toHaveLength(1)
@@ -178,11 +178,49 @@ describe('MemoryExtractor', () => {
     })
 
     await extractor.extract({
-      userMessage: { id: 'u6', content: '今天其实有点难过。' },
+      userMessage: { id: 'u6', content: '今天下班回来的路上，其实有点难过。' },
       assistantMessage: { id: 'a6', content: '那就先别急着说没事。' },
     })
 
     expect(relationshipStore.get('mai').affinity).toBe(57)
     expect(relationshipStore.get('mai').lastReason).toContain('重要情绪')
+  })
+})
+
+describe('shouldExtract', () => {
+  it('skips small talk turns', async () => {
+    const { shouldExtract } = await import('./extractor')
+    expect(shouldExtract({
+      userMessage: { id: 'u', content: '嗯嗯' },
+      assistantMessage: { id: 'a', content: '好' },
+    })).toBe(false)
+    expect(shouldExtract({
+      userMessage: { id: 'u', content: '晚安' },
+      assistantMessage: { id: 'a', content: '晚安，早点睡。' },
+    })).toBe(false)
+  })
+
+  it('extracts a substantive message on its own', async () => {
+    const { shouldExtract } = await import('./extractor')
+    expect(shouldExtract({
+      userMessage: { id: 'u', content: '我下周三要去新公司报到，有点紧张。' },
+      assistantMessage: { id: 'a', content: '紧张很正常。' },
+    })).toBe(true)
+  })
+
+  it('batches a short reply only when recent turns carry context', async () => {
+    const { shouldExtract } = await import('./extractor')
+    const short = {
+      userMessage: { id: 'u', content: '对啊' },
+      assistantMessage: { id: 'a', content: '嗯。' },
+    }
+    expect(shouldExtract(short)).toBe(false)
+    expect(shouldExtract({
+      ...short,
+      recent: [
+        { id: 'p1', role: 'user' as const, content: '我这周末可能要搬家，东西挺多的，房东那边也一直在催。' },
+        { id: 'p2', role: 'assistant' as const, content: '需要帮忙就早点说。' },
+      ],
+    })).toBe(true)
   })
 })

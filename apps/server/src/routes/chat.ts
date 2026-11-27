@@ -308,6 +308,16 @@ export function createChatRoute(
                 createdAt: Date.now(),
                 ...(lastEmotion ? { emotion: lastEmotion } : {}),
               },
+              // Gives short messages surrounding context so extraction can be
+              // batched instead of burning a call on every one-liner.
+              recent: storedMessages
+                .filter(message => message.id !== latestUser.id)
+                .slice(-6)
+                .map(message => ({
+                  id: message.id,
+                  role: message.role,
+                  content: message.content,
+                })),
             }).catch((error) => {
               console.warn('[memory] Extraction failed:', error)
             })

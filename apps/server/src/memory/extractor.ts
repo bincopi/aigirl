@@ -10,6 +10,8 @@ import type { SqliteRelationshipStore } from '../relationship/sqlite-store'
 export interface MemoryExtractionInput {
   userMessage: { id: string, content: string, createdAt?: number | undefined }
   assistantMessage: { id: string, content: string, createdAt?: number | undefined, emotion?: string | undefined }
+  /** Optional earlier turns, so short messages can be batched instead of skipped. */
+  recent?: Array<{ id: string, role: 'user' | 'assistant', content: string }> | undefined
 }
 
 interface MemoryExtractorOptions {
@@ -20,6 +22,28 @@ interface MemoryExtractorOptions {
   maxCandidates: number
   relationshipStore?: SqliteRelationshipStore | undefined
   characterId?: string | undefined
+}
+
+/**
+ * Minimum character count for a turn to be worth its own extraction call.
+ * Shorter turns are only extracted when the recent window has enough content,
+ * so a stream of "嗯" / "哈哈" does not cost a model call per turn.
+ */
+const MIN_SOLO_LENGTH = 16
+const MIN_BATCH_LENGTH = 30
+
+export function shouldExtract(input: MemoryExtractionInput): boolean {
+  const user = input.userMessage.content.trim()
+  if (!user)
+    return false
+  if (user.length >= MIN_SOLO_LENGTH)
+    return true
+
+  // Short turn: worth a call only when surrounding turns carry enough signal.
+  // Checked by content volume rather than a keyword list, because a one-word
+  // reply like "对啊" can still confirm a fact an earlier turn introduced.
+  const recentLength = (input.recent ?? []).reduce((total, message) => total + message.content.length, 0)
+  return user.length + recentLength >= MIN_BATCH_LENGTH
 }
 
 const candidateSchema = z.object({
@@ -124,6 +148,8 @@ export class MemoryExtractor {
   async extract(input: MemoryExtractionInput): Promise<number> {
     if (!this.options.enabled || !this.options.client)
       return 0
+    if (!shouldExtract(input))
+      return 0
 
     const existing = await this.options.memoryStore.list({
       status: ['active', 'candidate'],
@@ -146,6 +172,12 @@ export class MemoryExtractor {
           role: 'user',
           content: JSON.stringify({
             recentMemories: existing.slice(0, 20).map(entry => entry.description),
+            ...(input.recent?.length ? {
+              context: input.recent.slice(-6).map(message => ({
+                role: message.role,
+                content: message.content.slice(0, 400),
+              })),
+            } : {}),
             user: input.userMessage.content,
             assistant: input.assistantMessage.content,
           }),
