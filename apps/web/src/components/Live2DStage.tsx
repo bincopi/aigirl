@@ -2,8 +2,7 @@ import { useEffect, useRef } from 'react'
 
 import type { EmotionName } from '@aigirl/shared'
 import type { Live2DModel as Live2DModelType } from 'pixi-live2d-display/cubism4'
-
-import { Application, Ticker } from 'pixi.js'
+import type { Application } from 'pixi.js'
 
 const MODEL_URL = '/live2d/haru/haru_greeter_t05.model3.json'
 
@@ -12,6 +11,18 @@ let live2DModulePromise: Promise<typeof import('pixi-live2d-display/cubism4')> |
 function loadLive2DModule() {
   live2DModulePromise ??= import('pixi-live2d-display/cubism4')
   return live2DModulePromise
+}
+
+type PixiModule = typeof import('pixi.js')
+
+// Pixi is ~500 kB. Loading it through a dynamic import keeps it out of the
+// initial bundle and out of the entry's modulepreload list, so the chat panel
+// is interactive before the renderer arrives.
+let pixiModulePromise: Promise<PixiModule> | null = null
+
+function loadPixiModule() {
+  pixiModulePromise ??= import('pixi.js')
+  return pixiModulePromise
 }
 
 interface Live2DStageProps {
@@ -129,8 +140,9 @@ export function Live2DStage({ emotion, speaking, onReady, onError }: Live2DStage
       }
 
       let live2d: typeof import('pixi-live2d-display/cubism4')
+      let pixi: PixiModule
       try {
-        live2d = await loadLive2DModule()
+        [live2d, pixi] = await Promise.all([loadLive2DModule(), loadPixiModule()])
       }
       catch (error) {
         console.error('[live2d] failed to initialize the Cubism runtime', error)
@@ -141,11 +153,11 @@ export function Live2DStage({ emotion, speaking, onReady, onError }: Live2DStage
       if (cancelled)
         return
 
-      live2d.Live2DModel.registerTicker(Ticker)
+      live2d.Live2DModel.registerTicker(pixi.Ticker)
 
-      let application: Application
+      let application: import('pixi.js').Application
       try {
-        application = new Application({
+        application = new pixi.Application({
           backgroundAlpha: 0,
           antialias: true,
           autoDensity: true,
