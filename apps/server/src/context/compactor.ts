@@ -20,8 +20,8 @@ import {
   COMPACTION_SYSTEM_PROMPT,
   composeSummary,
   isLifeSensitiveFact,
+  isNearDuplicateFact,
   isSensitiveFact,
-  normalizeFactDescription,
   parseSummaryPayload,
 } from './summary'
 
@@ -301,8 +301,8 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       status: ['active', 'candidate'],
       limit: 500,
     })
-    const descriptions = new Set(existing.map(entry => normalizeFactDescription(entry.description)))
-    const bodies = new Set(existing.map(entry => normalizeFactDescription(entry.body)))
+    const descriptions = existing.map(entry => entry.description)
+    const bodies = existing.map(entry => entry.body)
     let saved = 0
 
     for (const fact of facts.slice(0, 3)) {
@@ -311,9 +311,7 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
         continue
 
       const description = (fact.description.trim() || body.slice(0, 80)).slice(0, 150)
-      const normalizedDescription = normalizeFactDescription(description)
-      const normalizedBody = normalizeFactDescription(body)
-      if (descriptions.has(normalizedDescription) || bodies.has(normalizedBody))
+      if (isNearDuplicateFact(description, descriptions) || isNearDuplicateFact(body, bodies))
         continue
 
       try {
@@ -330,8 +328,8 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
           needsConfirmation: true,
           sourceMessageIds,
         })
-        descriptions.add(normalizedDescription)
-        bodies.add(normalizedBody)
+        descriptions.push(description)
+        bodies.push(body)
         saved += 1
       }
       catch (error) {

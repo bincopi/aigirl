@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import type { ChatHistoryMessage } from '@aigirl/shared'
 
-export { isLifeSensitiveFact, isSensitiveFact, normalizeFactDescription } from '../memory/policy'
+export { isLifeSensitiveFact, isNearDuplicateFact, isSensitiveFact, normalizeFactDescription } from '../memory/policy'
 
 export const COMPACTION_SYSTEM_PROMPT = `你是一个角色扮演聊天系统的上下文压缩器。
 

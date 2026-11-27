@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { MemoryStore, MemoryType } from '@aigirl/shared'
 import { MEMORY_TYPES } from '@aigirl/shared'
 
-import { clamp01, clampLevel, isLifeSensitiveFact, isSensitiveFact, normalizeFactDescription } from './policy'
+import { clamp01, clampLevel, isLifeSensitiveFact, isNearDuplicateFact, isSensitiveFact } from './policy'
 import type { SqliteRelationshipStore } from '../relationship/sqlite-store'
 
 export interface MemoryExtractionInput {
@@ -129,8 +129,8 @@ export class MemoryExtractor {
       status: ['active', 'candidate'],
       limit: 100,
     })
-    const existingDescriptions = new Set(existing.map(entry => normalizeFactDescription(entry.description)))
-    const existingBodies = new Set(existing.map(entry => normalizeFactDescription(entry.body)))
+    const existingDescriptions = existing.map(entry => entry.description)
+    const existingBodies = existing.map(entry => entry.body)
 
     const completion = await this.options.client.chat.completions.create({
       model: this.options.model,
@@ -179,9 +179,11 @@ export class MemoryExtractor {
 
       const typeDefaults = defaults[candidate.type]
       const description = (candidate.description || candidate.body.slice(0, 80)).slice(0, 150)
-      const normalizedDescription = normalizeFactDescription(description)
-      const normalizedBody = normalizeFactDescription(candidate.body)
-      if (existingDescriptions.has(normalizedDescription) || existingBodies.has(normalizedBody))
+      // Exact match catches re-extraction of the same sentence; fuzzy matching
+      // catches rephrasings such as "参加培训" vs "参加 AI 训练师培训".
+      const isDuplicate = isNearDuplicateFact(description, existingDescriptions)
+        || isNearDuplicateFact(candidate.body, existingBodies)
+      if (isDuplicate)
         continue
 
       const confidence = clamp01(candidate.confidence)
@@ -219,8 +221,8 @@ export class MemoryExtractor {
           validFrom: input.userMessage.createdAt ?? Date.now(),
           ...(validUntil ? { validUntil } : {}),
         })
-        existingDescriptions.add(normalizedDescription)
-        existingBodies.add(normalizedBody)
+        existingDescriptions.push(description)
+        existingBodies.push(candidate.body)
         saved += 1
       }
       catch (error) {
