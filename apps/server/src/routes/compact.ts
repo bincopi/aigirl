@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { estimateTokens } from '@aigirl/shared'
+import { estimateRequestTokens } from '@aigirl/shared'
 
 import { buildSystemPrompt } from '../prompt'
 import { character } from '../character'
@@ -39,7 +39,10 @@ export function createCompactRoute(
       character,
       memories,
     })
-    const basePromptTokens = estimateTokens(baseSystemPrompt) + 350
+    const basePromptTokens = estimateRequestTokens({
+      systemPrompt: baseSystemPrompt,
+      messages: parsed.data.messages,
+    })
 
     try {
       const result = await compactor.compact({

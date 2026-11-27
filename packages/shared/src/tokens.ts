@@ -32,3 +32,32 @@ export function estimateMessagesTokens(
     overheadTokens,
   )
 }
+
+/** Extra tokens each timestamped history line costs (`[11/27 07:58] `). */
+export const TIMESTAMP_TOKEN_OVERHEAD = 6
+
+/**
+ * Headroom for request framing, tool schemas and provider-side tokens that are
+ * not visible in our own text (role markers, tool definitions).
+ */
+export const REQUEST_OVERHEAD_TOKENS = 350
+
+/**
+ * Single source of truth for what a model request will cost.
+ *
+ * Pre-flight budget checks and post-compaction re-checks must both use this,
+ * otherwise one path under-counts and lets an over-budget request through.
+ */
+export function estimateRequestTokens(input: {
+  systemPrompt: string
+  messages: ReadonlyArray<{ content: string, createdAt?: number | undefined }>
+}): number {
+  const timestamped = input.messages.reduce(
+    (total, message) => total + (message.createdAt ? TIMESTAMP_TOKEN_OVERHEAD : 0),
+    0,
+  )
+  return estimateTokens(input.systemPrompt)
+    + estimateMessagesTokens(input.messages)
+    + timestamped
+    + REQUEST_OVERHEAD_TOKENS
+}

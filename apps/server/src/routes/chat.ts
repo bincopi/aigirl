@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 
-import { estimateMessagesTokens, estimateTokens, getMessageKey, normalizeAssistantText, pruneContext } from '@aigirl/shared'
+import { estimateRequestTokens, getMessageKey, normalizeAssistantText, pruneContext } from '@aigirl/shared'
 
 import { character } from '../character'
 import { env } from '../env'
@@ -27,8 +27,6 @@ const chatSchema = z.object({
   userName: z.string().trim().max(40).optional(),
   autoCompact: z.boolean().optional(),
 })
-
-const TIMESTAMP_TOKEN_OVERHEAD = 6
 
 function hydrateStoredMessages(messages: z.infer<typeof chatSchema>['messages']) {
   return messages.map(message => ({
@@ -126,9 +124,10 @@ export function createChatRoute(
       relationship,
       lifeContext,
     })
-    const basePromptTokens = estimateTokens(baseSystemPrompt)
-      + 350
-      + storedMessages.length * TIMESTAMP_TOKEN_OVERHEAD
+    const basePromptTokens = estimateRequestTokens({
+      systemPrompt: baseSystemPrompt,
+      messages: storedMessages,
+    })
     const autoCompact = env.AUTO_COMPACT && (parsed.data.autoCompact ?? true)
     const inspection = compactor.inspect({
       messages: parsed.data.messages,
@@ -237,7 +236,10 @@ export function createChatRoute(
             ? `[${formatMessageTimestamp(message.createdAt)}] ${message.content}`
             : message.content,
         }))
-        let estimatedModelTokens = estimateTokens(systemPrompt) + estimateMessagesTokens(timedMessages)
+        let estimatedModelTokens = estimateRequestTokens({
+          systemPrompt,
+          messages: timedMessages,
+        })
         if (estimatedModelTokens > env.CONTEXT_BUDGET_TOKENS && modelMessages.length > env.KEEP_RECENT_MESSAGES) {
           modelMessages = modelMessages.slice(-env.KEEP_RECENT_MESSAGES)
           timedMessages = modelMessages.map(message => ({
@@ -246,7 +248,10 @@ export function createChatRoute(
               ? `[${formatMessageTimestamp(message.createdAt)}] ${message.content}`
               : message.content,
           }))
-          estimatedModelTokens = estimateTokens(systemPrompt) + estimateMessagesTokens(timedMessages)
+          estimatedModelTokens = estimateRequestTokens({
+            systemPrompt,
+            messages: timedMessages,
+          })
           warning ??= `上下文超过预算，已只发送最近 ${env.KEEP_RECENT_MESSAGES} 条消息。`
         }
 
