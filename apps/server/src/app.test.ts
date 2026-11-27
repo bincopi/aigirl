@@ -281,3 +281,59 @@ describe('api', () => {
     expect(conversationStore.listRecent('conv-1')).toHaveLength(2)
   })
 })
+
+describe('truncated replies', () => {
+  it('does not persist a partial assistant turn', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-truncated-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const memoryStore = new SqliteMemoryStore(database)
+    const conversationStore = new SqliteConversationStore(database)
+    const relationshipStore = new SqliteRelationshipStore(database)
+    const lifeEngine = new LifeEngine(database, 'mai')
+    let extracted = 0
+    const runtime = {
+      async *stream() {
+        yield { type: 'text' as const, text: '我跟你说' }
+        yield { type: 'error' as const, code: 'PROVIDER_ERROR', message: '连接中断' }
+        yield { type: 'done' as const, truncated: true }
+      },
+    } as unknown as OpenAICompatibleRuntime
+    const app = createApp({
+      runtime,
+      memoryStore,
+      compactor: createTestCompactor(),
+      conversationStore,
+      memoryExtractor: {
+        extract: async () => {
+          extracted += 1
+          return 0
+        },
+      } as unknown as MemoryExtractor,
+      relationshipStore,
+      lifeEngine,
+    })
+
+    const response = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'conv-truncated',
+        assistantMessageId: 'assistant-truncated',
+        messages: [{ id: 'u-truncated', role: 'user', content: '你在吗？', createdAt: 1 }],
+      }),
+    })
+    const text = await response.text()
+
+    expect(response.status).toBe(200)
+    expect(text).toContain('"type":"done"')
+    expect(text).toContain('"truncated":true')
+    // The partial text is streamed to the UI ...
+    expect(text).toContain('我跟你说')
+    // ... but nothing was written as a finished assistant turn.
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(conversationStore.listRecent('conv-truncated').some(message => message.role === 'assistant')).toBe(false)
+    expect(extracted).toBe(0)
+  })
+})

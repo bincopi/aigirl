@@ -75,6 +75,12 @@ export interface ToolStreamEvent {
 
 export interface DoneStreamEvent {
   type: 'done'
+  /**
+   * True when the provider stopped mid-reply. The partial text is still shown
+   * to the user, but callers must not persist it as a normal reply or extract
+   * memories from it.
+   */
+  truncated?: boolean
 }
 
 export interface ErrorStreamEvent {

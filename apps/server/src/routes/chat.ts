@@ -263,6 +263,7 @@ export function createChatRoute(
 
         let assistantReplyText = ''
         let lastEmotion: EmotionName | undefined
+        let truncated = false
 
         for await (const event of runtime.stream({
           systemPrompt,
@@ -278,6 +279,8 @@ export function createChatRoute(
             assistantReplyText += event.text
           if (event.type === 'emotion')
             lastEmotion = event.emotion
+          if (event.type === 'done' && event.truncated)
+            truncated = true
 
           await stream.writeSSE({
             data: JSON.stringify(event),
@@ -285,7 +288,10 @@ export function createChatRoute(
         }
 
         const normalizedReply = normalizeAssistantText(assistantReplyText)
-        if (normalizedReply && !c.req.raw.signal.aborted) {
+        // A truncated reply is still shown in the UI, but it is not a finished
+        // turn: persisting it would create a fake assistant message in history,
+        // and extracting from a half sentence invites wrong memories.
+        if (normalizedReply && !truncated && !c.req.raw.signal.aborted) {
           conversationStore.upsertMessage({
             id: assistantMessageId,
             conversationId,

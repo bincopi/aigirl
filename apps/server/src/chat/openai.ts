@@ -178,6 +178,9 @@ export class OpenAICompatibleRuntime {
           code: 'PROVIDER_ERROR',
           message: sanitizeProviderError(error),
         }
+        // Anything already streamed is a partial reply. Mark it so the caller
+        // does not persist it as a finished answer or extract from it.
+        yield { type: 'done', truncated: true }
         return
       }
 
@@ -262,5 +265,6 @@ export class OpenAICompatibleRuntime {
       code: 'TOOL_LOOP_LIMIT',
       message: '工具调用轮次太多，请重新发送消息。',
     }
+    yield { type: 'done', truncated: true }
   }
 }

@@ -124,6 +124,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     abortController = controller
     let assistantContent = ''
     let finalError: string | null = null
+    let truncated = false
 
     const updateAssistant = (updater: (message: ChatMessage) => ChatMessage) => {
       set(state => ({
@@ -152,6 +153,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const attempt = async (): Promise<boolean> => {
       let sawDone = false
       let attemptError: string | null = null
+      truncated = false
       resetAssistant()
 
       try {
@@ -214,6 +216,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             }
             else if (event.type === 'done') {
               sawDone = true
+              if (event.truncated)
+                truncated = true
             }
             else if (event.type === 'error') {
               attemptError = event.message
@@ -230,6 +234,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       if (controller.signal.aborted)
         return false
+      // A truncated reply already showed partial text; retrying would silently
+      // rewrite what the user just read, so keep it and surface a soft notice.
+      if (truncated) {
+        finalError = attemptError || '回复在传输中断开了，可以重新发送。'
+        return assistantContent.trim().length > 0
+      }
       if (!sawDone && !attemptError)
         attemptError = '连接提前结束，没有收到完整回复。'
       if (!attemptError && sawDone && assistantContent.trim())
@@ -240,7 +250,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     let succeeded = await attempt()
-    if (!succeeded && !controller.signal.aborted) {
+    // Never auto-retry a truncated reply: the second attempt would overwrite
+    // text the user is already reading.
+    if (!succeeded && !controller.signal.aborted && !truncated) {
       set({ error: null })
       await new Promise(resolve => setTimeout(resolve, 800))
       if (!controller.signal.aborted)
@@ -255,7 +267,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     else if (succeeded) {
       updateUserStatus('answered')
-      set({ error: null })
+      // Keep whatever the user saw, but make the cut-off visible.
+      set({ error: truncated ? (finalError || '回复在传输中断开了，可以重新发送。') : null })
     }
     else {
       updateUserStatus('failed')
