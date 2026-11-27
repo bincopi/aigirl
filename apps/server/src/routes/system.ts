@@ -23,6 +23,9 @@ export function createSystemRoute(memoryStore: MemoryStore) {
         browserTts: true,
         serverTts: false,
         realtimeVoice: false,
+        // Live2D is rendered in the browser, so the server cannot know whether
+        // it is available. The client probes WebGL/Cubism and shows the real
+        // state; this flag stays false and must not be used to gate the stage.
         live2d: false,
         cloudSync: false,
         memoryTools: env.ENABLE_MEMORY_TOOLS,

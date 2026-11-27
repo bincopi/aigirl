@@ -1,5 +1,6 @@
 import { Eraser, RotateCcw, Trash2 } from 'lucide-react'
 
+import { detectWebgl, hasCubismCore } from '../../lib/capabilities'
 import { useAssetStore } from '../../store/useAssetStore'
 import { useChatStore } from '../../store/useChatStore'
 import { useHealthStore } from '../../store/useHealthStore'
@@ -12,6 +13,7 @@ export function DataSettings() {
   const clearMemory = useMemoryStore(state => state.clear)
   const resetSettings = useSettingsStore(state => state.reset)
   const health = useHealthStore(state => state.health)
+  const live2dReady = hasCubismCore() && detectWebgl()
 
   return (
     <section className="settings-section">
@@ -83,7 +85,7 @@ export function DataSettings() {
       <div className="capability-list">
         <div><span>实时语音对话</span><code>{health?.capabilities.realtimeVoice ? '可用' : 'App 阶段'}</code></div>
         <div><span>服务端 TTS</span><code>{health?.capabilities.serverTts ? '可用' : 'v0.2'}</code></div>
-        <div><span>Live2D</span><code>{health?.capabilities.live2d ? '可用' : '预留'}</code></div>
+        <div><span>Live2D</span><code>{live2dReady ? '可用' : '当前浏览器不可用'}</code></div>
         <div><span>云同步</span><code>{health?.capabilities.cloudSync ? '可用' : '预留'}</code></div>
       </div>
     </section>
