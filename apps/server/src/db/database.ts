@@ -182,5 +182,24 @@ export function openDatabase(path: string): DatabaseSync {
   }
   if (version < 3)
     db.exec('PRAGMA user_version = 3')
+  if (version < 4) {
+    // Retrieval used to multiply stability without a per-type ceiling, so old
+    // ephemeral events could reach several hundred days and never decay out of
+    // ranking. Clamp existing rows back to the type-scoped bounds.
+    db.exec(`
+      UPDATE memories SET stability = 730
+      WHERE type IN ('boundary', 'identity') AND stability > 730;
+      UPDATE memories SET stability = 365
+      WHERE type IN ('promise', 'relationship', 'preference', 'profile') AND stability > 365;
+      UPDATE memories SET stability = 90
+      WHERE type IN ('event', 'other') AND stability > 90;
+      UPDATE memories SET stability = 30
+      WHERE type = 'state' AND stability > 30;
+      UPDATE memories SET stability = 180
+      WHERE type NOT IN ('boundary', 'identity', 'promise', 'relationship', 'preference', 'profile', 'event', 'other', 'state')
+        AND stability > 180;
+    `)
+    db.exec('PRAGMA user_version = 4')
+  }
   return db
 }

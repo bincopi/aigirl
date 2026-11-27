@@ -121,10 +121,52 @@ function relevanceOf(query: Set<string>, memory: MemoryEntry): number {
   return Math.min(1, matched / Math.max(1, query.size))
 }
 
+/**
+ * Upper bound for a memory's retention half-life, in days.
+ *
+ * Stability grows every time a memory is retrieved, so without a ceiling an
+ * old ephemeral event can reach hundreds of days and stop decaying entirely,
+ * which crowds out newer and more relevant memories in ranking. The cap is
+ * type-scoped: a one-off event should never become as durable as a boundary.
+ */
+function stabilityCap(type: MemoryType): number {
+  if (type === 'boundary' || type === 'identity')
+    return 730
+  if (type === 'promise' || type === 'relationship' || type === 'preference' || type === 'profile')
+    return 365
+  if (type === 'event' || type === 'other')
+    return 90
+  if (type === 'state')
+    return 30
+  return 180
+}
+
+function effectiveStability(memory: MemoryEntry): number {
+  return Math.min(Math.max(1, memory.stability), stabilityCap(memory.type))
+}
+
+/**
+ * Freshness is measured from when the fact was true, not from when it was last
+ * retrieved. Using access time creates a feedback loop: the more a memory is
+ * retrieved, the fresher it looks, so it keeps winning retrieval forever.
+ */
 function freshnessOf(memory: MemoryEntry, now: number): number {
-  const last = memory.lastAccessedAt ?? memory.updatedAt ?? memory.createdAt
-  const days = Math.max(0, now - last) / 86_400_000
-  return Math.exp(-days / Math.max(1, memory.stability))
+  const contentTime = memory.validFrom ?? memory.createdAt
+  const days = Math.max(0, now - contentTime) / 86_400_000
+  return Math.exp(-days / effectiveStability(memory))
+}
+
+/**
+ * A memory is only reinforced when the query actually matched it. Retrieval
+ * returns a fixed-size window, so without this gate a small memory set would
+ * bump every row on every turn purely for being in the top N.
+ */
+const MIN_REINFORCE_RELEVANCE = 0.15
+
+function shouldReinforce(memory: MemoryEntry, relevance: number): boolean {
+  if (relevance >= MIN_REINFORCE_RELEVANCE)
+    return true
+  return memory.level >= 3 || memory.type === 'boundary' || memory.type === 'promise'
 }
 
 function typeBoost(type: MemoryType): number {
@@ -323,13 +365,16 @@ export class SqliteMemoryStore implements MemoryStore {
       .slice(0, query.limit ?? 8)
 
     for (const item of scored) {
+      if (!shouldReinforce(item.memory, item.relevance))
+        continue
+      const cap = stabilityCap(item.memory.type)
       this.db.prepare(`
         UPDATE memories
         SET last_accessed_at = ?,
             access_count = access_count + 1,
-            stability = MIN(stability * 1.03, 3650)
+            stability = MIN(stability * 1.03, ?)
         WHERE id = ?
-      `).run(now, item.memory.id)
+      `).run(now, cap, item.memory.id)
     }
 
     return scored
