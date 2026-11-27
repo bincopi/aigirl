@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { MAI_CHARACTER } from '@aigirl/shared'
 
-import { buildSystemPrompt, formatTimeGap, formatTimeOfDay } from './prompt'
+import { buildSystemPrompt, formatGapToNext, formatTimeGap, formatTimeOfDay } from './prompt'
 
 describe('buildSystemPrompt', () => {
   it('adds time, user name, and memory index', () => {
@@ -186,8 +186,52 @@ describe('buildSystemPrompt', () => {
   })
 })
 
-describe('relationship history in the prompt', () => {
-  it('renders recent shifts as atmosphere, not scores', () => {
+describe('time and place grounding', () => {
+  it('bans the phone-call frame and invented travel details', () => {
+    const prompt = buildSystemPrompt({ character: MAI_CHARACTER, memories: [] })
+
+    expect(prompt).toContain('打字')
+    expect(prompt).toContain('不要说自己正在“挂电话”')
+    // The travel ban has to name the details the model actually invented.
+    expect(prompt).toContain('上高架')
+    expect(prompt).toContain('不要报一个具体车程')
+    // The weekday is already in the current-time line; guessing it is banned.
+    expect(prompt).toContain('不要猜')
+  })
+
+  it('words the gap so a six-minute wait cannot become a car ride', () => {
+    const now = new Date('2026-11-27T17:11:00+08:00')
+
+    const far = formatGapToNext(now, new Date('2026-11-27T20:00:00+08:00').getTime())
+    expect(far).toContain('169 分钟')
+    expect(far).toContain('不用急着出门')
+
+    const soon = formatGapToNext(now, new Date('2026-11-27T17:20:00+08:00').getTime())
+    expect(soon).toContain('只剩 9 分钟')
+    expect(soon).toContain('不要说自己正在赶路')
+
+    const ready = formatGapToNext(now, new Date('2026-11-27T17:40:00+08:00').getTime())
+    expect(ready).toContain('还没到真正在路上')
+
+    const out = formatGapToNext(now, new Date('2026-11-27T18:20:00+08:00').getTime())
+    expect(out).toContain('也可以先出门在路上')
+
+    expect(formatGapToNext(now, undefined)).toContain('不需要出门')
+  })
+
+  it('injects the gap as a plain fact with no room for new events', () => {
+    const prompt = buildSystemPrompt({
+      character: MAI_CHARACTER,
+      memories: [],
+      gapContext: '离下一件事还有 169 分钟，这段时间空着，可以休息或做自己的事，不用急着出门。',
+    })
+
+    expect(prompt).toContain('这会儿的空档')
+    expect(prompt).toContain('不要和上面的日程冲突')
+  })
+})
+
+describe('relationship history in the prompt', () => {  it('renders recent shifts as atmosphere, not scores', () => {
     const now = new Date('2026-11-27T21:00:00+08:00').getTime()
     const prompt = buildSystemPrompt({
       character: MAI_CHARACTER,

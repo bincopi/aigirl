@@ -301,7 +301,7 @@ export class LifeEngine {
    * Both are read in the same call so a turn never advances the clock twice and
    * the life slice and the share queue always describe the same moment.
    */
-  getChatView(now: Date): { context: string, shares: QueuedShare[] } {
+  getChatView(now: Date): { context: string, shares: QueuedShare[], nextStartAt?: number } {
     const snapshot = this.getToday(now)
     const nowMs = now.getTime()
     this.store.pruneShareQueue(nowMs, nowMs - SHARE_RETENTION_MS)
@@ -311,9 +311,11 @@ export class LifeEngine {
     const shares = this.store.listPendingShares(nowMs, 4)
       .filter(item => !alreadyTold.has(item.eventId))
       .slice(0, 2)
+    const nextBlock = snapshot.plan.find(block => block.startAt > nowMs)
     return {
       context: snapshot.context,
       shares,
+      ...(nextBlock ? { nextStartAt: nextBlock.startAt } : {}),
     }
   }
 

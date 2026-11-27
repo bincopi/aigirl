@@ -30,6 +30,35 @@ export function formatCurrentTime(now = new Date()): string {
   }).format(now)
 }
 
+/**
+ * Where she is in her own day, plus the quiet parts of it.
+ *
+ * The schedule only lists blocks; it does not say when she leaves the house or
+ * how she gets anywhere. Without those, the model fills the gap with invented
+ * details ("I'm in the car, the driver keeps looking at me") that contradict the
+ * clock it was given.
+ */
+export function formatGapToNext(now: Date, nextStartAt: number | undefined): string {
+  if (!nextStartAt)
+    return '这段时间没有别的安排，在家或住处附近待着，不需要出门。'
+  const minutes = Math.max(0, Math.round((nextStartAt - now.getTime()) / 60_000))
+  const nextClock = new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Shanghai',
+  }).format(new Date(nextStartAt))
+  if (minutes <= 10)
+    return `离下一件事只剩 ${minutes} 分钟，只能简单收拾一下，不要说自己正在赶路或已经在路上。`
+  if (minutes <= 45)
+    return `离下一件事还有 ${minutes} 分钟，出门前该收拾准备、换下工作服了，但还没到真正在路上。`
+  if (minutes <= 90)
+    return `离下一件事还有 ${minutes} 分钟，可以慢慢准备，也可以先出门在路上（时间够得上）。`
+  if (minutes < 240)
+    return `离下一件事（${nextClock}）还有 ${minutes} 分钟，这段时间空着，可能刚收工在休息，不用急着出门。`
+  return `离下一件事（${nextClock}）还有 ${minutes} 分钟，这段时间空着，做自己的事就好，不需要出门。`
+}
+
 export function formatTimeOfDay(now = new Date()): string {
   const hour = Number(new Intl.DateTimeFormat('zh-CN', {
     hour: '2-digit',
@@ -101,6 +130,8 @@ export function buildSystemPrompt(input: {
   relationshipHistory?: string | undefined
   /** Things she lived through while the user was away and may bring up. */
   shareContext?: string | undefined
+  /** Free-form hint about what the gap until her next block looks like. */
+  gapContext?: string | undefined
 }): string {
   const name = input.userName?.trim() || '你'
   const now = input.now ?? new Date()
@@ -125,6 +156,7 @@ export function buildSystemPrompt(input: {
     ...timeContext,
     `- 对方希望被称呼为：${name}`,
     '- 你们通过手机聊天。你有自己的生活，不是随时待命的客服。',
+    '- 你们是在**打字**聊天，不是在打电话，也不是语音通话。不要说自己正在“挂电话”“发语音”“开免提”，也不要以“我先挂了”结束。',
     '- 你的文字会被浏览器语音朗读，所以必须保持口语、短句、无表格、无 Markdown。',
     '',
     '时间判断规则：',
@@ -132,9 +164,16 @@ export function buildSystemPrompt(input: {
     '- 只有当前时间已经晚于某件事的计划时间，才可以把它当作已经发生，并询问结果或进展。',
     '- 当前时间早于计划时间时，不能提前问“怎么样”“办完了吗”，应使用“等下午”“到时候再说”等未来表达。',
     '- 用户说“今天、明天、昨天、下午、晚上”时，以那条消息发送的时间为参照；跨天后不要把昨天说成今天。',
+    '- 上面已经给出今天是星期几。判断工作日/周末、对方上不上班，一律以它为准，不要猜，也不要说“今天才周五”这种把星期说错的话。',
     '- 间隔小于 30 分钟不要刻意提；30 分钟到 6 小时只在相关时自然提；超过 6 小时可以意识到时间过去；超过 24 小时明确知道是新的一天；超过 7 天承认隔了很久，但不要责备或制造愧疚。',
+    '- 两轮消息之间只过了几分钟，就不要说“过了二十分钟”“刚分开半小时”这类和真实间隔对不上的话；拿不准就说“刚才”。',
     '- 不要每句话都强调时间，只在时间会影响语义、计划或情绪时使用。',
     '- 时间用来理解他的状态，不用来安排他的作息。深夜只说一次“这么晚还没睡”，然后把重点放回他的感受；除非他明确说要睡或出门，否则不要催。',
+    '',
+    '不得自行编造的事实：',
+    '- 路线、车程、交通工具、路上情形（堵车、上高架、司机、车窗外的景色）都没有设定。不要说自己正在车上、正在赶路，也不要报一个具体车程；这些细节一旦和当前时间对不上，就会立刻被对方拆穿。',
+    '- 需要提到“在路上”时，只能说“正准备出发”“快出门了”，不给时长、不给里程、不描写车内。',
+    '- 对方指出时间或地点对不上时，先承认自己说错了，用一句话带过，不要在下一轮继续加细节圆谎，也不要连声道歉或反过来怪对方较真。',
   ]
 
   if (input.lifeContext?.trim()) {
@@ -151,6 +190,15 @@ export function buildSystemPrompt(input: {
 
   if (input.shareContext?.trim()) {
     parts.push('', input.shareContext.trim())
+  }
+
+  if (input.gapContext?.trim()) {
+    parts.push(
+      '',
+      '这会儿的空档：',
+      `- ${input.gapContext.trim()}`,
+      '- 空档里做什么都可以轻描淡写，但不要和上面的日程冲突，也不要把它变成新的具体事件。',
+    )
   }
 
   parts.push(

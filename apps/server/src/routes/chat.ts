@@ -7,7 +7,7 @@ import { estimateRequestTokens, getMessageKey, normalizeAssistantText, pruneCont
 import { character } from '../character'
 import { env } from '../env'
 import { formatShareContext } from '../life/share'
-import { buildSystemPrompt, formatMessageTimestamp } from '../prompt'
+import { buildSystemPrompt, formatGapToNext, formatMessageTimestamp } from '../prompt'
 import { formatRelationshipShifts } from '../relationship/shifts'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
 
@@ -115,11 +115,13 @@ export function createChatRoute(
       now: now.getTime(),
     })
     let lifeContext: string | undefined
+    let gapContext: string | undefined
     let pendingShares: QueuedShare[] = []
     try {
       const lifeView = lifeEngine.getChatView(now)
       lifeContext = lifeView.context
       pendingShares = lifeView.shares
+      gapContext = formatGapToNext(now, lifeView.nextStartAt)
     }
     catch (error) {
       console.warn('[life] Context advance failed:', error)
@@ -137,6 +139,7 @@ export function createChatRoute(
       lifeContext,
       relationshipHistory,
       shareContext,
+      gapContext,
     })
     const basePromptTokens = estimateRequestTokens({
       systemPrompt: baseSystemPrompt,
@@ -240,6 +243,7 @@ export function createChatRoute(
           lifeContext,
           relationshipHistory,
           shareContext,
+          gapContext,
         })
         const covered = new Set(context?.coveredMessageIds ?? [])
         let modelMessages = parsed.data.messages.filter((message, index) => (
