@@ -4,6 +4,7 @@ import { logger } from 'hono/logger'
 
 import { createChatRoute } from './routes/chat'
 import { createCompactRoute } from './routes/compact'
+import { createConversationRoute } from './routes/conversation'
 import { createMemoryRoute } from './routes/memory'
 import { createRelationshipRoute } from './routes/relationship'
 import { createSystemRoute } from './routes/system'
@@ -39,6 +40,7 @@ export function createApp(input: {
   app.route('/api/v1/memory', createMemoryRoute(input.memoryStore))
   app.route('/api/v1/relationship', createRelationshipRoute(input.relationshipStore))
   app.route('/api/v1/compact', createCompactRoute(input.memoryStore, input.compactor))
+  app.route('/api/v1/conversation', createConversationRoute(input.conversationStore))
   app.route('/api/v1/life', createLifeRoute(input.lifeEngine))
   app.route('/api/v1/chat', createChatRoute(
     input.runtime,

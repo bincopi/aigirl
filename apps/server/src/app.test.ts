@@ -337,3 +337,42 @@ describe('truncated replies', () => {
     expect(extracted).toBe(0)
   })
 })
+
+describe('conversation recovery', () => {
+  it('returns the latest stored conversation so a wiped browser can restore it', async () => {
+    const { app, conversationStore } = await createTestApp()
+    conversationStore.ensureConversation('conv-restore', 'mai')
+    conversationStore.upsertMessage({
+      id: 'm-user',
+      conversationId: 'conv-restore',
+      role: 'user',
+      content: '还记得我吗',
+      createdAt: 10,
+    })
+    conversationStore.upsertMessage({
+      id: 'm-assistant',
+      conversationId: 'conv-restore',
+      role: 'assistant',
+      content: '当然记得。',
+      createdAt: 11,
+    })
+
+    const response = await app.request('/api/v1/conversation')
+    const body = await response.json() as {
+      conversationId: string | null
+      messages: Array<{ id: string, role: string, content: string }>
+    }
+
+    expect(response.status).toBe(200)
+    expect(body.conversationId).toBe('conv-restore')
+    expect(body.messages.map(message => message.id)).toEqual(['m-user', 'm-assistant'])
+  })
+
+  it('reports no conversation before the first message', async () => {
+    const { app } = await createTestApp()
+    const response = await app.request('/api/v1/conversation')
+    const body = await response.json() as { conversationId: string | null, messages: unknown[] }
+    expect(body.conversationId).toBeNull()
+    expect(body.messages).toEqual([])
+  })
+})

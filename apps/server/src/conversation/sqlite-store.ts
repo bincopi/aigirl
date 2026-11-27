@@ -79,6 +79,28 @@ export class SqliteConversationStore {
     return Number(row?.count ?? 0)
   }
 
+  /**
+   * Most recently updated conversation for a character, with its messages.
+   *
+   * Lets the browser recover its history when local storage is missing or has
+   * fallen behind, so a wiped profile does not look like a brand-new person.
+   */
+  latestConversation(characterId: string): { id: string, messages: ChatMessage[] } | undefined {
+    const conversation = this.db.prepare(`
+      SELECT id FROM conversations
+      WHERE character_id = ?
+      ORDER BY updated_at DESC
+      LIMIT 1
+    `).get(characterId) as { id?: string } | undefined
+    if (!conversation?.id)
+      return undefined
+
+    return {
+      id: conversation.id,
+      messages: this.listRecent(conversation.id, 300),
+    }
+  }
+
   countMessages(conversationId: string): number {
     const row = this.db.prepare('SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ?').get(conversationId) as { count?: number } | undefined
     return Number(row?.count ?? 0)

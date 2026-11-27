@@ -196,6 +196,7 @@ docs              架构与路线图
 - `POST /api/v1/memory/:id/correct`：纠正记忆并保留版本
 - `DELETE /api/v1/memory/:id`：遗忘一条记忆
 - `GET /api/v1/memory/stats`：读取记忆统计
+- `GET /api/v1/conversation`：读取服务端保存的最近会话，浏览器本地记录丢失时用于恢复
 - `GET /api/v1/relationship`：读取好感度、关系阶段和最近一次变化
 - `GET /api/v1/health`：返回压缩预算、目标、保留条数和摘要模型
 

@@ -55,6 +55,19 @@ export function fetchHealth() {
   return getJson<HealthResponse>('/api/v1/health')
 }
 
+export function fetchConversationHistory(): Promise<{
+  conversationId: string | null
+  messages: Array<{
+    id: string
+    role: 'user' | 'assistant'
+    content: string
+    createdAt: number
+    emotion?: string
+  }>
+}> {
+  return getJson('/api/v1/conversation')
+}
+
 export function fetchRelationship(): Promise<RelationshipSnapshot> {
   return getJson<RelationshipSnapshot>('/api/v1/relationship')
 }

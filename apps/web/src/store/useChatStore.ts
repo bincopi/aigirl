@@ -5,9 +5,9 @@ import type { ChatMessage, ConversationContext, EmotionName } from '@aigirl/shar
 import { DEFAULT_EMOTION, MAI_CHARACTER, greetingForHour, normalizeAssistantText, pruneContext } from '@aigirl/shared'
 
 import { compactContext, streamChat } from '../lib/api'
-import { localConversationStore } from '../lib/conversation'
+import { localConversationStore, recoverConversationFromServer } from '../lib/conversation'
 import { localConversationContextStore } from '../lib/conversation-context'
-import { getOrCreateConversationId, resetConversationId } from '../lib/conversation-id'
+import { getOrCreateConversationId, resetConversationId, setConversationId } from '../lib/conversation-id'
 import { speakText, stopSpeaking } from '../lib/tts'
 import { useMemoryStore } from './useMemoryStore'
 import { useRelationshipStore } from './useRelationshipStore'
@@ -24,6 +24,26 @@ function createMessage(role: ChatMessage['role'], content: string): ChatMessage 
 
 function initialMessages(): ChatMessage[] {
   return [createMessage('assistant', greetingForHour(MAI_CHARACTER))]
+}
+
+/**
+ * Combine this tab's messages with anything newer written by another tab.
+ *
+ * localStorage is shared across tabs but nothing tells a tab that another one
+ * appended. Without this, sending a message in an older tab overwrites the
+ * newer tab's history. Ordering by createdAt and de-duplicating by id keeps
+ * both sides' messages.
+ */
+async function mergeNewerLocalMessages(current: ChatMessage[]): Promise<ChatMessage[]> {
+  const stored = await localConversationStore.load().catch(() => [])
+  if (stored.length === 0)
+    return current
+
+  const byId = new Map<string, ChatMessage>()
+  for (const message of [...current, ...stored])
+    byId.set(message.id, message)
+
+  return [...byId.values()].sort((left, right) => left.createdAt - right.createdAt)
 }
 
 interface ChatState {
@@ -72,8 +92,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
       localConversationStore.load(),
       localConversationContextStore.load(),
     ])
-    const conversationId = getOrCreateConversationId()
-    const messages = stored.length > 0 ? stored : initialMessages()
+    let conversationId = getOrCreateConversationId()
+    let messages = stored.length > 0 ? stored : initialMessages()
+
+    // Local storage is the primary store. When it has been cleared but the
+    // server still holds this conversation, restore it instead of silently
+    // starting over as if the two of you had never talked.
+    if (stored.length === 0) {
+      const recovered = await recoverConversationFromServer().catch(() => undefined)
+      if (recovered && recovered.messages.length > 0) {
+        messages = recovered.messages
+        conversationId = recovered.conversationId
+        setConversationId(conversationId)
+      }
+    }
+
     // Drop covered ids for messages that are no longer persisted, so a legacy
     // oversized list cannot lock the chat into a permanent validation error.
     const context = pruneContext(loadedContext, messages) ?? null
@@ -84,8 +117,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       emotion: messages.at(-1)?.emotion ?? DEFAULT_EMOTION,
       context,
     })
-    if (stored.length === 0)
-      await localConversationStore.save(messages)
+    await localConversationStore.save(messages)
     if (context && context !== loadedContext)
       await localConversationContextStore.save(context)
   },
@@ -95,12 +127,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (!text || get().streaming || get().compacting)
       return
 
+    // Another tab may have written since this tab last saved. Start from the
+    // freshest copy so sending here does not silently drop what was said there.
+    const mergedBase = await mergeNewerLocalMessages(get().messages)
+
     const userMessage: ChatMessage = {
       ...createMessage('user', text),
       replyStatus: 'pending',
     }
     const assistantMessage = createMessage('assistant', '')
-    const history = [...get().messages, userMessage]
+    const history = [...mergedBase, userMessage]
       .filter(message => message.content.trim().length > 0)
       .slice(-300)
       .map(message => ({
@@ -110,13 +146,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
         createdAt: message.createdAt,
       }))
 
-    set(state => ({
-      messages: [...state.messages, userMessage, assistantMessage],
+    set({
+      messages: [...mergedBase, userMessage, assistantMessage],
       streaming: true,
       error: null,
       toolStatus: null,
       contextWarning: null,
-    }))
+    })
     await localConversationStore.save(get().messages)
 
     const settings = useSettingsStore.getState()
