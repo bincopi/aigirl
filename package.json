@@ -1,0 +1,25 @@
+{
+  "name": "aigirl",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local-first AI companion web app with a character runtime built for extension.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,magenta \"npm run dev -w @aigirl/server\" \"npm run dev -w @aigirl/web\"",
+    "dev:web": "npm run dev -w @aigirl/web",
+    "dev:server": "npm run dev -w @aigirl/server",
+    "build": "npm run typecheck && npm run build -w @aigirl/web",
+    "typecheck": "npm run typecheck -w @aigirl/shared && npm run typecheck -w @aigirl/server && npm run typecheck -w @aigirl/web",
+    "test": "npm run test -w @aigirl/shared && npm run test -w @aigirl/server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

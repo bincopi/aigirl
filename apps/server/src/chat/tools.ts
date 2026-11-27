@@ -1,0 +1,258 @@
+import type { ChatCompletionTool } from 'openai/resources/chat/completions'
+import type { MemoryStore, MemoryType } from '@aigirl/shared'
+import { MEMORY_TYPES } from '@aigirl/shared'
+
+const READ = 'read_memory'
+const WRITE = 'write_memory'
+const CORRECT = 'correct_memory'
+const FORGET = 'forget_memory'
+
+const MEMORY_TYPE_SET = new Set<string>(MEMORY_TYPES)
+
+export function createMemoryTools(
+  store: MemoryStore,
+  sourceMessageIds: string[] = [],
+): ChatCompletionTool[] {
+  return [
+    {
+      type: 'function',
+      function: {
+        name: READ,
+        description: 'Read long-term memory entries by the ids shown in the memory index.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            ids: {
+              type: 'array',
+              minItems: 1,
+              items: { type: 'string' },
+              description: 'Every memory entry id that this reply needs.',
+            },
+          },
+          required: ['ids'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: WRITE,
+        description: 'Save or update a lasting fact that the user explicitly asked you to remember, or a stable boundary/commitment. Do not use this for inferred facts; the system extracts those as candidates.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            entries: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  id: {
+                    type: ['string', 'null'],
+                    description: 'An existing memory id to update, or null for a new entry.',
+                  },
+                  description: {
+                    type: 'string',
+                    maxLength: 150,
+                    description: 'One short line for the memory index.',
+                  },
+                  body: {
+                    type: 'string',
+                    maxLength: 2000,
+                    description: 'The fact itself, with enough context to be useful later.',
+                  },
+                  type: {
+                    type: 'string',
+                    enum: [...MEMORY_TYPES],
+                    description: 'Memory category.',
+                  },
+                  level: {
+                    type: 'integer',
+                    minimum: 0,
+                    maximum: 3,
+                    description: '0 temporary, 1 ordinary, 2 long-term, 3 core.',
+                  },
+                  confidence: {
+                    type: 'number',
+                    minimum: 0,
+                    maximum: 1,
+                  },
+                  importance: {
+                    type: 'number',
+                    minimum: 0,
+                    maximum: 1,
+                  },
+                  needs_confirmation: {
+                    type: 'boolean',
+                    description: 'False only when the user explicitly asked you to remember this; otherwise true.',
+                  },
+                  tags: {
+                    type: 'array',
+                    maxItems: 8,
+                    items: { type: 'string' },
+                  },
+                },
+                required: ['id', 'description', 'body'],
+              },
+            },
+          },
+          required: ['entries'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: CORRECT,
+        description: 'Correct an existing memory when the user says it was wrong, or replaces an old preference with a new one.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            id: { type: 'string' },
+            description: { type: 'string', maxLength: 150 },
+            body: { type: 'string', maxLength: 2000 },
+            reason: { type: 'string', maxLength: 300 },
+            type: { type: 'string', enum: [...MEMORY_TYPES] },
+            level: { type: 'integer', minimum: 0, maximum: 3 },
+          },
+          required: ['id', 'description', 'body'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: FORGET,
+        description: 'Forget one long-term memory entry by its id.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            id: {
+              type: 'string',
+              description: 'The memory entry id to forget.',
+            },
+          },
+          required: ['id'],
+        },
+      },
+    },
+  ]
+}
+
+export async function executeMemoryTool(
+  store: MemoryStore,
+  name: string,
+  rawArguments: string,
+  sourceMessageIds: string[] = [],
+): Promise<string> {
+  let args: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(rawArguments) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      return '工具参数必须是 JSON 对象。'
+    args = parsed as Record<string, unknown>
+  }
+  catch {
+    return '工具参数不是有效的 JSON。'
+  }
+
+  if (name === READ) {
+    const ids = Array.isArray(args.ids) ? args.ids.filter((id): id is string => typeof id === 'string') : []
+    if (ids.length === 0)
+      return '请提供至少一个记忆 id。'
+
+    const lines = await Promise.all(ids.map(async (id) => {
+      const entry = await store.read(id)
+      if (!entry)
+        return `没有 id 为 "${id}" 的记忆。`
+      if (entry.status !== 'active')
+        return `记忆 "${id}" 尚未确认，不能使用。`
+      return `${entry.id} [${entry.type} L${entry.level}]: ${entry.body}`
+    }))
+    return lines.join('\n')
+  }
+
+  if (name === WRITE) {
+    const entries = Array.isArray(args.entries) ? args.entries : []
+    if (entries.length === 0)
+      return '请提供至少一条记忆。'
+
+    const results: string[] = []
+    for (const rawEntry of entries) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+        results.push('跳过了一条格式不正确的记忆。')
+        continue
+      }
+
+      const entry = rawEntry as Record<string, unknown>
+      const body = typeof entry.body === 'string' ? entry.body : ''
+      const description = typeof entry.description === 'string' ? entry.description : ''
+      const id = typeof entry.id === 'string' ? entry.id : undefined
+      const rawType = typeof entry.type === 'string' && MEMORY_TYPE_SET.has(entry.type) ? entry.type as MemoryType : 'other'
+      const level = typeof entry.level === 'number' ? Math.min(3, Math.max(0, Math.round(entry.level))) as 0 | 1 | 2 | 3 : 2
+      const confidence = typeof entry.confidence === 'number' ? entry.confidence : 0.8
+      const importance = typeof entry.importance === 'number' ? entry.importance : 0.5
+      const needsConfirmation = entry.needs_confirmation !== false
+      const tags = Array.isArray(entry.tags)
+        ? entry.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 8)
+        : []
+
+      try {
+        const saved = await store.write({
+          ...(id ? { id } : {}),
+          type: rawType,
+          level,
+          description,
+          body,
+          status: needsConfirmation ? 'candidate' : 'active',
+          confidence,
+          importance,
+          needsConfirmation,
+          sourceMessageIds,
+          tags,
+        })
+        results.push(needsConfirmation
+          ? `已保存为候选记忆 "${saved.id}"，等待用户确认。`
+          : `已记住 "${saved.id}"。`)
+      }
+      catch (error) {
+        results.push(error instanceof Error ? `保存失败：${error.message}` : '保存失败。')
+      }
+    }
+    return results.join('\n')
+  }
+
+  if (name === CORRECT) {
+    const id = typeof args.id === 'string' ? args.id : ''
+    const description = typeof args.description === 'string' ? args.description : ''
+    const body = typeof args.body === 'string' ? args.body : ''
+    if (!id || !body)
+      return '请提供要纠正的记忆 id 和新的内容。'
+
+    const rawType = typeof args.type === 'string' && MEMORY_TYPE_SET.has(args.type) ? args.type as MemoryType : undefined
+    const level = typeof args.level === 'number' ? Math.min(3, Math.max(0, Math.round(args.level))) as 0 | 1 | 2 | 3 : undefined
+    const corrected = await store.correct(id, {
+      description: description || body.slice(0, 80),
+      body,
+      ...(rawType ? { type: rawType } : {}),
+      ...(level !== undefined ? { level } : {}),
+      sourceMessageIds,
+    }, typeof args.reason === 'string' ? args.reason : 'user correction')
+
+    return corrected ? `已纠正记忆，新条目为 "${corrected.id}"。` : `没有找到 id 为 "${id}" 的记忆。`
+  }
+
+  if (name === FORGET) {
+    const id = typeof args.id === 'string' ? args.id : ''
+    if (!id)
+      return '请提供要忘记的记忆 id。'
+    return await store.forget(id) ? `已忘记记忆 "${id}"。` : `没有 id 为 "${id}" 的记忆。`
+  }
+
+  return `未知工具：${name}`
+}

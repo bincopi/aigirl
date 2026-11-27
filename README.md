@@ -1,0 +1,209 @@
+# Aigirl
+
+一个本地优先、可扩展的 AI 角色网页应用。第一版角色是樱岛麻衣，包含：
+
+- OpenAI 兼容接口的真实流式聊天
+- 浏览器语音朗读
+- Live2D 角色（静态立绘回退）、表情与口型联动
+- 长期记忆与模型记忆工具
+- 候选记忆、自然语言纠错、SQLite 记忆库
+- 长期对话自动上下文压缩
+- 关系与好感度、随时间变化的语气
+- 动态生活：日程、事件、情绪/精力/压力与离线追赶
+- 立绘、语音、模型、上下文、记忆设置
+- 为实时语音、云同步预留的接口和能力开关
+
+## 快速开始
+
+```powershell
+npm install
+Copy-Item .env.example .env
+```
+
+编辑根目录 `.env`：
+
+```dotenv
+OPENAI_API_KEY=你的密钥
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-4o-mini
+PORT=8787
+ENABLE_MEMORY_TOOLS=true
+
+# 上下文压缩
+AUTO_COMPACT=true
+CONTEXT_BUDGET_TOKENS=12000
+CONTEXT_TARGET_TOKENS=7000
+KEEP_RECENT_MESSAGES=24
+SUMMARY_MAX_TOKENS=600
+SUMMARY_MODEL=
+
+# 记忆提取与候选确认
+MEMORY_EXTRACTION_ENABLED=true
+MEMORY_EXTRACTION_MODEL=
+MEMORY_EXTRACTION_MAX_CANDIDATES=3
+```
+
+启动：
+
+```powershell
+npm run dev
+```
+
+打开 `http://localhost:5173`。
+
+## 使用本地或第三方兼容接口
+
+把 `OPENAI_BASE_URL` 改成服务商提供的 OpenAI 兼容地址即可。API Key 只在
+服务端使用，不会发到浏览器。
+
+### Google AI Studio
+
+```dotenv
+OPENAI_API_KEY=你的_Google_AI_Studio_Key
+OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+OPENAI_MODEL=gemini-3.5-flash-lite
+OPENAI_PROXY_URL=http://127.0.0.1:7890
+```
+
+`OPENAI_PROXY_URL` 可选；国内网络直连 Google 失败时需要填本机代理地址。还要在
+网页设置 → 模型里清空“模型名称覆盖”，否则浏览器保存的旧模型名会覆盖 `.env`。
+
+`gemini-4-hydrogen` 在当前 OpenAI 兼容接口下会返回空内容，不建议用于聊天；
+`gemini-3.5-flash-lite` 已验证可以正常流式聊天。免费层有频率限制，且可能使用
+输入数据改进产品，敏感内容请谨慎。
+
+## 长期对话与上下文压缩
+
+外部模型本身不会记住上一轮请求。应用会把上下文分成三层：
+
+- 人物设定、全局规则和长期记忆索引。
+- 较早对话生成的滚动摘要。
+- 最近 `KEEP_RECENT_MESSAGES` 条原文消息。
+
+预计输入超过 `CONTEXT_BUDGET_TOKENS` 时，服务端会先整理较早对话，再调用模型。
+摘要保存在浏览器本地，完整聊天记录仍保留在界面中。设置里的“上下文”页可以查看
+摘要、token 估算、已整理条数，也可以手动整理或清空摘要。
+
+摘要生成时会顺手提取最多 3 条稳定事实写入候选记忆；密码、API Key、住址等敏感
+信息会被过滤。`SUMMARY_MODEL` 留空时使用当前聊天模型。
+
+## 时间感知
+
+每次请求都会注入真实时间上下文：
+
+- 当前时间、星期和当前时段（上午、下午、深夜等）。
+- 上次聊天时间，以及距离上次聊天多久。
+- 每条历史消息的真实发送时间。
+
+模型会据此判断事情是否已经发生。例如当前是中午，用户说“下午三点要面试”，
+她不能提前问面试结果；只有当前时间晚于三点，才可以当作已经发生。跨天时也不会
+把昨天的事说成今天。
+
+## 关系与好感度
+
+关系从 `55/100（亲近）` 开始，分为疏离、熟悉、亲近、恋人、深度亲密五个阶段。
+好感度只随有意义的互动缓慢变化，每轮最多 ±3，每天最多 ±10。
+
+- 低好感度：语气克制，保持距离，不主动撒娇。
+- 亲近阶段：会主动关心，偶尔玩笑，语气开始变软。
+- 恋人阶段：更温柔，偶尔撒娇，允许少量语气词或一个轻量 emoji。
+- 深度亲密：更自然主动，但不控制、不索取、不情绪勒索。
+
+聊天页面左上角会显示关系阶段和好感度，设置里的“关系”页可以查看阶段说明和最近变化。
+回复会统一清理空行；短回复保持一段，长回复最多单换行。emoji 不会进入 TTS 朗读。
+
+## 记忆系统
+
+长期记忆保存在 `data/memory.db`（SQLite）。旧版 `data/memory.json` 会在首次启动时
+自动迁移一次。
+
+- 每条记忆有类型、等级（L0–L3）、置信度、重要性、稳定性、来源消息和版本。
+- 事件、状态和承诺类记忆在索引中带来源日期，避免过一天后把旧计划当成未来。
+- 聊天结束后自动提取候选记忆；涉及身份、关系、边界、承诺或敏感信息时，需要你在
+  “记忆”页确认后才会参与回答。
+- 自然语言纠错会保留旧版本，并把旧记忆标记为“已纠正”。
+- 检索使用结构化过滤、关键词相关度、时间新鲜度、重要性和等级综合评分，只注入
+  少量相关记忆。
+- 记忆被检索会提升访问次数和稳定性；遗忘只降低检索权重，不直接删除原始记录。
+
+## 上传立绘
+
+打开右上角设置，进入“立绘”。支持九种情绪：
+
+```text
+neutral / happy / sad / angry / think / surprised / awkward / question / curious
+```
+
+建议使用透明 PNG，并保持九张图片尺寸一致。至少上传 `neutral`，其他情绪缺失时会
+自动回落到 `neutral`。官方立绘仅作为你本地的个人非商用素材使用。
+
+## Live2D 模型
+
+舞台默认加载 `apps/web/public/live2d/haru/haru_greeter_t05.model3.json`。
+Cubism Core 由 `apps/web/public/live2d/core/live2dcubismcore.min.js` 提供，并在
+`index.html` 中先于 React 入口执行。
+
+- 聊天情绪会驱动眼睛开闭、嘴型、脸红和头部/视线角度。
+- 朗读时用 `ParamMouthOpenY` 做口型同步。
+- 模型或 WebGL 加载失败时，会自动回退到已上传的静态立绘，再回退到上传占位。
+- 该模型是 Live2D 官方示例模型，仅限本地个人非商用；请保留模型目录下的
+  `ReadMe.txt`。
+
+角色默认保持在世界观内，不主动提 AI、程序或 Live2D；结束对话时使用生活化告别，
+不用“有事再叫我”这类客服收尾。
+
+## 动态生活 V1
+
+麻衣会按自己的日程生活：工作、吃饭、休息、社交和突发事件都会随时间推进。
+应用关闭几天后再次打开，服务端会从上次时间按天补齐，不需要常驻定时任务。
+
+- `GET /api/v1/life/today`：查看今天的生活切片、日程、状态和最近事件。
+- `POST /api/v1/life/advance`：调试用，可传入时间戳补算。
+- 聊天时只注入约 300 tokens 的生活背景，未发生的事件结果不会提前出现。
+
+详细设计见 `docs/life-system.md`。
+
+## 常用命令
+
+```powershell
+npm run typecheck
+npm test
+npm run build
+```
+
+## 项目结构
+
+```text
+apps/web          React + Vite 前端
+apps/server       Hono 服务端、OpenAI 兼容聊天、上下文压缩、记忆工具
+packages/shared   共享类型、角色卡、token 估算、表情标记解析
+data              本地 SQLite 记忆与原始对话
+docs              架构与路线图
+```
+
+## 已实现接口
+
+- `POST /api/v1/chat`：聊天前按预算自动压缩，并返回 `context-summary` 事件
+- `POST /api/v1/compact`：手动整理较早对话
+- `GET /api/v1/memory`：读取已确认、候选和历史记忆
+- `POST /api/v1/memory`：手动添加或更新记忆
+- `POST /api/v1/memory/:id/confirm`：确认候选记忆
+- `POST /api/v1/memory/:id/reject`：拒绝候选记忆
+- `POST /api/v1/memory/:id/correct`：纠正记忆并保留版本
+- `DELETE /api/v1/memory/:id`：遗忘一条记忆
+- `GET /api/v1/memory/stats`：读取记忆统计
+- `GET /api/v1/relationship`：读取好感度、关系阶段和最近一次变化
+- `GET /api/v1/health`：返回压缩预算、目标、保留条数和摘要模型
+
+## 已预留的扩展点
+
+- `POST /api/v1/tts`：服务端 TTS，当前返回 501
+- `GET /api/v1/realtime`：实时语音 WebSocket 入口，当前返回 501
+- `SpeechProvider`：浏览器 TTS 的可替换接口
+- `RealtimeVoiceAdapter`：App 阶段实时语音适配器
+- `AvatarRenderer`：静态立绘、Live2D、VRM、Spine 的统一接口
+- `ConversationStore`：本地、服务端或云同步会话的统一接口
+
+更详细的设计见 `docs/architecture.md` 和 `docs/roadmap.md`。
+开发过程见 `docs/development-flow.md`。
+记忆系统细节见 `docs/memory-system.md`。

@@ -1,0 +1,149 @@
+import { Hono } from 'hono'
+import { z } from 'zod'
+
+import { MEMORY_STATUSES, MEMORY_TYPES } from '@aigirl/shared'
+
+import type { MemoryStatus, MemoryStore, MemoryType } from '@aigirl/shared'
+
+const memoryWriteSchema = z.object({
+  id: z.string().trim().min(1).optional(),
+  type: z.enum(MEMORY_TYPES).optional(),
+  level: z.number().int().min(0).max(3).transform(value => value as 0 | 1 | 2 | 3).optional(),
+  description: z.string().trim().max(150).default(''),
+  body: z.string().trim().min(1).max(2000),
+  tags: z.array(z.string().trim().max(40)).max(8).optional(),
+  status: z.enum(MEMORY_STATUSES).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  importance: z.number().min(0).max(1).optional(),
+  stability: z.number().min(1).max(3650).optional(),
+  sensitivity: z.enum(['normal', 'sensitive']).optional(),
+  needsConfirmation: z.boolean().optional(),
+  sourceMessageIds: z.array(z.string()).max(20).optional(),
+  validFrom: z.number().int().nonnegative().optional(),
+  validUntil: z.number().int().nonnegative().optional(),
+})
+
+const correctionSchema = z.object({
+  description: z.string().trim().max(150).default(''),
+  body: z.string().trim().min(1).max(2000),
+  reason: z.string().trim().max(300).optional(),
+  type: z.enum(MEMORY_TYPES).optional(),
+  level: z.number().int().min(0).max(3).transform(value => value as 0 | 1 | 2 | 3).optional(),
+})
+
+function statusFromQuery(value: string | undefined): MemoryStatus | 'all' {
+  if (value && (MEMORY_STATUSES as readonly string[]).includes(value))
+    return value as MemoryStatus
+  return 'all'
+}
+
+export function createMemoryRoute(memoryStore: MemoryStore) {
+  const route = new Hono()
+
+  route.get('/', async (c) => {
+    const status = statusFromQuery(c.req.query('status'))
+    const types = c.req.query('type')?.split(',').filter((type): type is MemoryType => (
+      (MEMORY_TYPES as readonly string[]).includes(type)
+    ))
+    const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') ?? 200)))
+
+    return c.json({
+      entries: await memoryStore.list({
+        status,
+        ...(types?.length ? { types } : {}),
+        limit,
+      }),
+    })
+  })
+
+  route.get('/stats', async (c) => {
+    return c.json(await memoryStore.stats())
+  })
+
+  route.post('/', async (c) => {
+    const parsed = memoryWriteSchema.safeParse(await c.req.json().catch(() => undefined))
+    if (!parsed.success) {
+      return c.json({
+        error: {
+          code: 'INVALID_MEMORY',
+          message: '记忆内容不能为空，且不能超过长度限制。',
+          issues: parsed.error.flatten(),
+        },
+      }, 400)
+    }
+
+    try {
+      const entry = await memoryStore.write(parsed.data)
+      return c.json({ entry }, 201)
+    }
+    catch (error) {
+      return c.json({
+        error: {
+          code: 'MEMORY_WRITE_FAILED',
+          message: error instanceof Error ? error.message : '保存记忆失败。',
+        },
+      }, 400)
+    }
+  })
+
+  route.post('/:id/confirm', async (c) => {
+    const entry = await memoryStore.confirm(c.req.param('id'))
+    return entry
+      ? c.json({ entry })
+      : c.json({ error: { code: 'MEMORY_NOT_FOUND', message: '没有找到这条候选记忆。' } }, 404)
+  })
+
+  route.post('/:id/reject', async (c) => {
+    const removed = await memoryStore.reject(c.req.param('id'))
+    return removed
+      ? c.json({ ok: true })
+      : c.json({ error: { code: 'MEMORY_NOT_FOUND', message: '没有找到这条候选记忆。' } }, 404)
+  })
+
+  route.post('/:id/correct', async (c) => {
+    const parsed = correctionSchema.safeParse(await c.req.json().catch(() => undefined))
+    if (!parsed.success) {
+      return c.json({
+        error: {
+          code: 'INVALID_CORRECTION',
+          message: '纠正内容格式不正确。',
+          issues: parsed.error.flatten(),
+        },
+      }, 400)
+    }
+
+    const entry = await memoryStore.correct(
+      c.req.param('id'),
+      {
+        description: parsed.data.description || parsed.data.body.slice(0, 80),
+        body: parsed.data.body,
+        ...(parsed.data.type ? { type: parsed.data.type } : {}),
+        ...(parsed.data.level !== undefined ? { level: parsed.data.level as 0 | 1 | 2 | 3 } : {}),
+      },
+      parsed.data.reason || 'user correction',
+    )
+    return entry
+      ? c.json({ entry })
+      : c.json({ error: { code: 'MEMORY_NOT_FOUND', message: '没有找到这条记忆。' } }, 404)
+  })
+
+  route.delete('/', async (c) => {
+    await memoryStore.clear()
+    return c.json({ ok: true })
+  })
+
+  route.delete('/:id', async (c) => {
+    const removed = await memoryStore.forget(c.req.param('id'))
+    if (!removed) {
+      return c.json({
+        error: {
+          code: 'MEMORY_NOT_FOUND',
+          message: '没有找到这条记忆。',
+        },
+      }, 404)
+    }
+    return c.json({ ok: true })
+  })
+
+  return route
+}

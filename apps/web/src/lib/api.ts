@@ -1,0 +1,244 @@
+import type {
+  ChatStreamEvent,
+  CompactRequest,
+  CompactResponse,
+  ConversationContext,
+  HealthResponse,
+  MemoryEntry,
+  MemoryInput,
+  MemoryStats,
+  MemoryType,
+  RelationshipSnapshot,
+} from '@aigirl/shared'
+
+const STREAM_IDLE_TIMEOUT_MS = 60_000
+
+function readChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('模型响应超时，请重试。'))
+    }, STREAM_IDLE_TIMEOUT_MS)
+
+    reader.read().then(
+      (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
+async function readError(response: Response): Promise<string> {
+  try {
+    const body = await response.json() as { error?: { message?: string } }
+    return body.error?.message || `请求失败（${response.status}）`
+  }
+  catch {
+    return `请求失败（${response.status}）`
+  }
+}
+
+async function getJson<T>(url: string): Promise<T> {
+  const response = await fetch(url)
+  if (!response.ok)
+    throw new Error(await readError(response))
+  return await response.json() as T
+}
+
+export function fetchHealth() {
+  return getJson<HealthResponse>('/api/v1/health')
+}
+
+export function fetchRelationship(): Promise<RelationshipSnapshot> {
+  return getJson<RelationshipSnapshot>('/api/v1/relationship')
+}
+
+export async function fetchMemory(): Promise<MemoryEntry[]> {
+  const body = await getJson<{ entries: MemoryEntry[] }>('/api/v1/memory')
+  return body.entries
+}
+
+export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
+  const response = await fetch('/api/v1/memory', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  const body = await response.json() as { entry: MemoryEntry }
+  return body.entry
+}
+
+export async function deleteMemory(id: string): Promise<void> {
+  const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+}
+
+export async function clearMemory(): Promise<void> {
+  const response = await fetch('/api/v1/memory', {
+    method: 'DELETE',
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+}
+
+export async function fetchMemoryStats(): Promise<MemoryStats> {
+  return await getJson<MemoryStats>('/api/v1/memory/stats')
+}
+
+export async function confirmMemory(id: string): Promise<MemoryEntry> {
+  const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}/confirm`, {
+    method: 'POST',
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  const body = await response.json() as { entry: MemoryEntry }
+  return body.entry
+}
+
+export async function rejectMemory(id: string): Promise<void> {
+  const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}/reject`, {
+    method: 'POST',
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+}
+
+export async function correctMemory(id: string, input: {
+  description: string
+  body: string
+  reason?: string
+  type?: MemoryType
+  level?: number
+}): Promise<MemoryEntry> {
+  const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}/correct`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  const body = await response.json() as { entry: MemoryEntry }
+  return body.entry
+}
+
+export async function compactContext(input: {
+  messages: CompactRequest['messages']
+  context: ConversationContext | null
+  force?: boolean
+}): Promise<CompactResponse> {
+  const response = await fetch('/api/v1/compact', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: input.messages,
+      ...(input.context ? { context: input.context } : {}),
+      force: input.force ?? true,
+    }),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  return await response.json() as CompactResponse
+}
+
+export async function streamChat(input: {
+  messages: Array<{
+    id?: string
+    role: 'user' | 'assistant'
+    content: string
+    createdAt?: number
+  }>
+  context: ConversationContext | null
+  conversationId: string
+  assistantMessageId: string
+  model?: string
+  temperature?: number
+  userName?: string
+  autoCompact: boolean
+  signal: AbortSignal
+  onEvent: (event: ChatStreamEvent) => void
+}): Promise<void> {
+  const response = await fetch('/api/v1/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: input.messages,
+      ...(input.context ? { context: input.context } : {}),
+      conversationId: input.conversationId,
+      assistantMessageId: input.assistantMessageId,
+      model: input.model || undefined,
+      temperature: input.temperature,
+      userName: input.userName || undefined,
+      autoCompact: input.autoCompact,
+    }),
+    signal: input.signal,
+  })
+
+  if (!response.ok)
+    throw new Error(await readError(response))
+  if (!response.body)
+    throw new Error('服务端没有返回流式响应。')
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finished = false
+
+  try {
+    while (!finished) {
+      const { done, value } = await readChunk(reader)
+      if (done)
+        break
+
+      buffer += decoder.decode(value, { stream: true })
+      buffer = buffer.replaceAll('\r\n', '\n')
+
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+
+        const data = block
+          .split('\n')
+          .filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5).trimStart())
+          .join('\n')
+          .trim()
+
+        if (data) {
+          try {
+            const event = JSON.parse(data) as ChatStreamEvent
+            input.onEvent(event)
+            if (event.type === 'done') {
+              finished = true
+              break
+            }
+          }
+          catch {
+            // Ignore malformed keep-alive or partial frames.
+          }
+        }
+
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+  }
+  catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  }
+  finally {
+    if (finished)
+      await reader.cancel().catch(() => {})
+  }
+}

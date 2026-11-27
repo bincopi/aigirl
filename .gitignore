@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.local
+data/memory.json
+data/memory.db
+data/memory.db-wal
+data/memory.db-shm
+*.log
+.DS_Store
+Thumbs.db
+playwright-report/
+test-results/
+artifacts/
+开发者给的文件/*.zip
+*.bak

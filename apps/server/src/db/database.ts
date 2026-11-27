@@ -1,0 +1,186 @@
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  emotion TEXT,
+  created_at INTEGER NOT NULL,
+  stored_at INTEGER NOT NULL,
+  FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_conversation
+  ON messages(conversation_id, created_at);
+
+CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  level INTEGER NOT NULL,
+  description TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tags TEXT NOT NULL,
+  status TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  importance REAL NOT NULL,
+  stability REAL NOT NULL,
+  sensitivity TEXT NOT NULL,
+  needs_confirmation INTEGER NOT NULL,
+  source_message_ids TEXT NOT NULL,
+  valid_from INTEGER,
+  valid_until INTEGER,
+  last_accessed_at INTEGER,
+  access_count INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  superseded_by TEXT,
+  version INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memories_status
+  ON memories(status, updated_at);
+
+CREATE INDEX IF NOT EXISTS idx_memories_type_level
+  ON memories(type, level);
+
+CREATE TABLE IF NOT EXISTS memory_versions (
+  id TEXT PRIMARY KEY,
+  memory_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  snapshot TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_versions_memory
+  ON memory_versions(memory_id, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_relations (
+  id TEXT PRIMARY KEY,
+  from_memory_id TEXT NOT NULL,
+  to_memory_id TEXT NOT NULL,
+  relation_type TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_extraction_runs (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  user_message_id TEXT NOT NULL,
+  assistant_message_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS character_state (
+  character_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS relationship_state (
+  character_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS life_clock (
+  character_id TEXT PRIMARY KEY,
+  simulated_at INTEGER NOT NULL,
+  last_advanced_at INTEGER NOT NULL,
+  seed_version INTEGER NOT NULL,
+  timezone TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS life_days (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  seed TEXT NOT NULL,
+  plan_json TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_life_days_character_date
+  ON life_days(character_id, date);
+
+CREATE TABLE IF NOT EXISTS life_events (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  start_at INTEGER NOT NULL,
+  end_at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT '',
+  importance REAL NOT NULL,
+  status TEXT NOT NULL,
+  thread_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_life_events_character_date
+  ON life_events(character_id, date, start_at);
+
+CREATE TABLE IF NOT EXISTS life_threads (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  importance REAL NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  opened_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  last_event_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_life_threads_character_status
+  ON life_threads(character_id, status);
+`
+
+export function openDatabase(path: string): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true })
+  const db = new DatabaseSync(path)
+  db.exec(SCHEMA)
+  const version = Number((db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined)?.user_version ?? 0)
+  if (version < 1)
+    db.exec('PRAGMA user_version = 1')
+  if (version < 2) {
+    db.exec(`
+      UPDATE memories
+      SET valid_from = created_at
+      WHERE valid_from IS NULL
+        AND type IN ('event', 'state', 'promise');
+    `)
+    db.exec('PRAGMA user_version = 2')
+  }
+  if (version < 3)
+    db.exec('PRAGMA user_version = 3')
+  return db
+}

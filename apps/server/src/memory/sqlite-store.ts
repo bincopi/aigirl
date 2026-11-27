@@ -1,0 +1,525 @@
+import { existsSync, readFileSync } from 'node:fs'
+import type { DatabaseSync } from 'node:sqlite'
+
+import type {
+  MemoryEntry,
+  MemoryInput,
+  MemoryListOptions,
+  MemorySearchQuery,
+  MemoryStats,
+  MemoryStatus,
+  MemoryStore,
+  MemoryType,
+  ScoredMemory,
+} from '@aigirl/shared'
+
+import { MEMORY_STATUSES, MEMORY_TYPES } from '@aigirl/shared'
+
+import { clamp01, clampLevel, isLifeSensitiveFact, isSensitiveFact, normalizeFactDescription } from './policy'
+
+interface MemoryRow {
+  id: string
+  type: string
+  level: number
+  description: string
+  body: string
+  tags: string
+  status: string
+  confidence: number
+  importance: number
+  stability: number
+  sensitivity: string
+  needs_confirmation: number
+  source_message_ids: string
+  valid_from: number | null
+  valid_until: number | null
+  last_accessed_at: number | null
+  access_count: number
+  created_at: number
+  updated_at: number
+  superseded_by: string | null
+  version: number
+}
+
+const MEMORY_TYPE_SET = new Set<string>(MEMORY_TYPES)
+const MEMORY_STATUS_SET = new Set<string>(MEMORY_STATUSES)
+const PUNCTUATION = /[\s，。！？、；：,.!?;:''""（）()[\]{}<>《》…—\-_/\\|]+/g
+
+function parseStringArray(value: string): string[] {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  }
+  catch {
+    return []
+  }
+}
+
+function stringifyArray(value: string[]): string {
+  return JSON.stringify([...new Set(value.map(item => item.trim()).filter(Boolean))].slice(0, 50))
+}
+
+function memoryType(value: string): MemoryType {
+  return MEMORY_TYPE_SET.has(value) ? value as MemoryType : 'other'
+}
+
+function memoryStatus(value: string): MemoryStatus {
+  return MEMORY_STATUS_SET.has(value) ? value as MemoryStatus : 'active'
+}
+
+function rowToMemory(row: MemoryRow): MemoryEntry {
+  return {
+    id: row.id,
+    type: memoryType(row.type),
+    level: clampLevel(row.level),
+    description: row.description,
+    body: row.body,
+    tags: parseStringArray(row.tags),
+    status: memoryStatus(row.status),
+    confidence: clamp01(row.confidence),
+    importance: clamp01(row.importance),
+    stability: Math.max(1, row.stability),
+    sensitivity: row.sensitivity === 'sensitive' ? 'sensitive' : 'normal',
+    needsConfirmation: row.needs_confirmation === 1,
+    sourceMessageIds: parseStringArray(row.source_message_ids),
+    ...(row.valid_from === null ? {} : { validFrom: row.valid_from }),
+    ...(row.valid_until === null ? {} : { validUntil: row.valid_until }),
+    ...(row.last_accessed_at === null ? {} : { lastAccessedAt: row.last_accessed_at }),
+    accessCount: row.access_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.superseded_by === null ? {} : { supersededBy: row.superseded_by }),
+    version: row.version,
+  }
+}
+
+function tokenize(value: string): Set<string> {
+  const normalized = value.toLocaleLowerCase('zh-CN').replace(PUNCTUATION, ' ')
+  const tokens = new Set<string>()
+  const cjk = [...normalized].filter(char => /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/.test(char))
+
+  for (const char of cjk)
+    tokens.add(char)
+  for (let index = 0; index < cjk.length - 1; index += 1)
+    tokens.add(`${cjk[index]}${cjk[index + 1]}`)
+  for (const word of normalized.match(/[a-z0-9]{2,}/g) ?? [])
+    tokens.add(word)
+
+  return tokens
+}
+
+function relevanceOf(query: Set<string>, memory: MemoryEntry): number {
+  if (query.size === 0)
+    return 0
+
+  const haystack = tokenize(`${memory.description} ${memory.body} ${memory.tags.join(' ')}`)
+  let matched = 0
+  for (const token of query) {
+    if (haystack.has(token))
+      matched += 1
+  }
+  return Math.min(1, matched / Math.max(1, query.size))
+}
+
+function freshnessOf(memory: MemoryEntry, now: number): number {
+  const last = memory.lastAccessedAt ?? memory.updatedAt ?? memory.createdAt
+  const days = Math.max(0, now - last) / 86_400_000
+  return Math.exp(-days / Math.max(1, memory.stability))
+}
+
+function typeBoost(type: MemoryType): number {
+  if (type === 'boundary' || type === 'promise')
+    return 0.12
+  if (type === 'identity')
+    return 0.08
+  if (type === 'relationship')
+    return 0.06
+  if (type === 'preference')
+    return 0.04
+  return 0
+}
+
+export class SqliteMemoryStore implements MemoryStore {
+  private readyPromise: Promise<void> = Promise.resolve()
+
+  constructor(
+    private readonly db: DatabaseSync,
+    options: { legacyJsonPath?: string | undefined } = {},
+  ) {
+    if (options.legacyJsonPath)
+      this.readyPromise = Promise.resolve(this.migrateLegacyJson(options.legacyJsonPath))
+  }
+
+  async list(options: MemoryListOptions = {}): Promise<MemoryEntry[]> {
+    await this.readyPromise
+    const statuses = options.status === undefined
+      ? ['active']
+      : options.status === 'all'
+        ? ['candidate', 'active', 'superseded', 'corrected']
+        : Array.isArray(options.status)
+          ? options.status
+          : [options.status]
+    const clauses = [`status IN (${statuses.map(() => '?').join(',')})`]
+    const values: Array<string | number> = [...statuses]
+
+    if (options.types?.length) {
+      clauses.push(`type IN (${options.types.map(() => '?').join(',')})`)
+      values.push(...options.types)
+    }
+
+    values.push(options.limit ?? 500)
+    const rows = this.db.prepare(`
+      SELECT * FROM memories
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY updated_at DESC
+      LIMIT ?
+    `).all(...values) as unknown as MemoryRow[]
+
+    return rows.map(rowToMemory)
+  }
+
+  async read(id: string): Promise<MemoryEntry | undefined> {
+    await this.readyPromise
+    return this.readNow(id)
+  }
+
+  async write(input: MemoryInput): Promise<MemoryEntry> {
+    await this.readyPromise
+    return this.writeNow(input)
+  }
+
+  private writeNow(input: MemoryInput): MemoryEntry {
+    const existing = input.id ? this.readNow(input.id) : undefined
+    const now = Date.now()
+    const body = input.body.trim()
+    if (!body)
+      throw new Error('记忆内容不能为空。')
+
+    const shouldConfirm = input.needsConfirmation
+      ?? existing?.needsConfirmation
+      ?? false
+    const status = input.status
+      ?? existing?.status
+      ?? (shouldConfirm || input.sensitivity === 'sensitive' ? 'candidate' : 'active')
+    const description = (input.description.trim() || body.slice(0, 80)).slice(0, 150)
+    const entry: MemoryEntry = {
+      id: existing?.id ?? input.id ?? crypto.randomUUID(),
+      type: input.type ?? existing?.type ?? 'other',
+      level: input.level ?? existing?.level ?? 2,
+      description,
+      body,
+      tags: [...new Set(input.tags ?? existing?.tags ?? [])].slice(0, 10),
+      status,
+      confidence: clamp01(input.confidence ?? existing?.confidence ?? 0.8),
+      importance: clamp01(input.importance ?? existing?.importance ?? 0.5),
+      stability: Math.max(1, input.stability ?? existing?.stability ?? 30),
+      sensitivity: input.sensitivity ?? existing?.sensitivity ?? 'normal',
+      needsConfirmation: input.needsConfirmation ?? existing?.needsConfirmation ?? status === 'candidate',
+      sourceMessageIds: [...new Set(input.sourceMessageIds ?? existing?.sourceMessageIds ?? [])],
+      ...(input.validFrom ?? existing?.validFrom ? { validFrom: input.validFrom ?? existing?.validFrom } : {}),
+      ...(input.validUntil ?? existing?.validUntil ? { validUntil: input.validUntil ?? existing?.validUntil } : {}),
+      ...(existing?.lastAccessedAt ? { lastAccessedAt: existing.lastAccessedAt } : {}),
+      accessCount: existing?.accessCount ?? 0,
+      createdAt: existing?.createdAt ?? input.createdAt ?? now,
+      updatedAt: input.updatedAt ?? now,
+      ...(existing?.supersededBy ? { supersededBy: existing.supersededBy } : {}),
+      version: existing ? existing.version + 1 : 1,
+    }
+
+    if (existing)
+      this.saveVersion(existing, 'update')
+
+    this.db.prepare(`
+      INSERT INTO memories (
+        id, type, level, description, body, tags, status, confidence, importance,
+        stability, sensitivity, needs_confirmation, source_message_ids, valid_from,
+        valid_until, last_accessed_at, access_count, created_at, updated_at,
+        superseded_by, version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        type = excluded.type,
+        level = excluded.level,
+        description = excluded.description,
+        body = excluded.body,
+        tags = excluded.tags,
+        status = excluded.status,
+        confidence = excluded.confidence,
+        importance = excluded.importance,
+        stability = excluded.stability,
+        sensitivity = excluded.sensitivity,
+        needs_confirmation = excluded.needs_confirmation,
+        source_message_ids = excluded.source_message_ids,
+        valid_from = excluded.valid_from,
+        valid_until = excluded.valid_until,
+        last_accessed_at = excluded.last_accessed_at,
+        access_count = excluded.access_count,
+        updated_at = excluded.updated_at,
+        superseded_by = excluded.superseded_by,
+        version = excluded.version
+    `).run(
+      entry.id,
+      entry.type,
+      entry.level,
+      entry.description,
+      entry.body,
+      stringifyArray(entry.tags),
+      entry.status,
+      entry.confidence,
+      entry.importance,
+      entry.stability,
+      entry.sensitivity,
+      entry.needsConfirmation ? 1 : 0,
+      stringifyArray(entry.sourceMessageIds),
+      entry.validFrom ?? null,
+      entry.validUntil ?? null,
+      entry.lastAccessedAt ?? null,
+      entry.accessCount,
+      entry.createdAt,
+      entry.updatedAt,
+      entry.supersededBy ?? null,
+      entry.version,
+    )
+
+    if (!existing)
+      this.saveVersion(entry, 'create')
+
+    return entry
+  }
+
+  async search(query: MemorySearchQuery): Promise<ScoredMemory[]> {
+    await this.readyPromise
+    const now = query.now ?? Date.now()
+    const queryTokens = tokenize(query.text ?? '')
+    const memories = (await this.list({
+      status: 'active',
+      ...(query.types ? { types: query.types } : {}),
+      limit: 500,
+    })).filter(memory => (
+      (!query.levels || query.levels.includes(memory.level))
+      && (!memory.validUntil || memory.validUntil > now)
+    ))
+
+    const scored = memories.map((memory) => {
+      const relevance = relevanceOf(queryTokens, memory)
+      const freshness = freshnessOf(memory, now)
+      const levelWeight = [0.05, 0.15, 0.3, 0.5][memory.level] ?? 0.3
+      const score = relevance * 0.45
+        + memory.importance * 0.2
+        + memory.confidence * 0.1
+        + freshness * 0.15
+        + levelWeight * 0.1
+        + typeBoost(memory.type)
+
+      return { memory, score, relevance, freshness }
+    })
+      .filter(item => (
+        queryTokens.size === 0
+        || item.relevance > 0
+        || item.memory.level >= 3
+        || item.memory.type === 'boundary'
+        || item.memory.type === 'promise'
+      ))
+      .sort((left, right) => right.score - left.score)
+      .slice(0, query.limit ?? 8)
+
+    for (const item of scored) {
+      this.db.prepare(`
+        UPDATE memories
+        SET last_accessed_at = ?,
+            access_count = access_count + 1,
+            stability = MIN(stability * 1.03, 3650)
+        WHERE id = ?
+      `).run(now, item.memory.id)
+    }
+
+    return scored
+  }
+
+  async confirm(id: string): Promise<MemoryEntry | undefined> {
+    await this.readyPromise
+    const existing = this.readNow(id)
+    if (!existing || existing.status === 'deleted')
+      return undefined
+
+    this.saveVersion(existing, 'confirm')
+    const now = Date.now()
+    this.db.prepare(`
+      UPDATE memories
+      SET status = 'active',
+          needs_confirmation = 0,
+          confidence = MAX(confidence, 0.85),
+          version = version + 1,
+          updated_at = ?
+      WHERE id = ?
+    `).run(now, id)
+    return this.readNow(id)
+  }
+
+  async reject(id: string): Promise<boolean> {
+    await this.readyPromise
+    const existing = this.readNow(id)
+    if (!existing || existing.status === 'deleted')
+      return false
+
+    this.saveVersion(existing, 'reject')
+    this.db.prepare(`
+      UPDATE memories
+      SET status = 'deleted',
+          needs_confirmation = 0,
+          version = version + 1,
+          updated_at = ?
+      WHERE id = ?
+    `).run(Date.now(), id)
+    return true
+  }
+
+  async correct(id: string, input: MemoryInput, reason = 'user correction'): Promise<MemoryEntry | undefined> {
+    await this.readyPromise
+    const existing = this.readNow(id)
+    if (!existing || existing.status === 'deleted')
+      return undefined
+
+    const next = this.writeNow({
+      ...input,
+      id: undefined,
+      type: input.type ?? existing.type,
+      level: input.level ?? existing.level,
+      status: input.status ?? 'active',
+      confidence: input.confidence ?? Math.max(existing.confidence, 0.85),
+      importance: input.importance ?? existing.importance,
+      stability: input.stability ?? existing.stability,
+      sensitivity: input.sensitivity ?? existing.sensitivity,
+      needsConfirmation: false,
+      sourceMessageIds: input.sourceMessageIds ?? existing.sourceMessageIds,
+      tags: input.tags ?? existing.tags,
+    })
+
+    this.saveVersion(existing, `correct:${reason}`)
+    this.db.prepare(`
+      UPDATE memories
+      SET status = 'corrected',
+          superseded_by = ?,
+          needs_confirmation = 0,
+          version = version + 1,
+          updated_at = ?
+      WHERE id = ?
+    `).run(next.id, Date.now(), id)
+
+    this.db.prepare(`
+      INSERT INTO memory_relations (id, from_memory_id, to_memory_id, relation_type, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(crypto.randomUUID(), id, next.id, 'corrects', Date.now())
+
+    return next
+  }
+
+  async forget(id: string): Promise<boolean> {
+    await this.readyPromise
+    const existing = this.readNow(id)
+    if (!existing || existing.status === 'deleted')
+      return false
+
+    this.saveVersion(existing, 'forget')
+    this.db.prepare(`
+      UPDATE memories
+      SET status = 'deleted',
+          needs_confirmation = 0,
+          version = version + 1,
+          updated_at = ?
+      WHERE id = ?
+    `).run(Date.now(), id)
+    return true
+  }
+
+  async clear(): Promise<void> {
+    await this.readyPromise
+    this.db.exec('DELETE FROM memory_relations; DELETE FROM memory_versions; DELETE FROM memories;')
+  }
+
+  async stats(): Promise<MemoryStats> {
+    await this.readyPromise
+    const row = this.db.prepare(`
+      SELECT
+        SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
+        SUM(CASE WHEN status = 'candidate' THEN 1 ELSE 0 END) AS candidates,
+        COUNT(*) AS total
+      FROM memories
+      WHERE status != 'deleted'
+    `).get() as { active?: number | null, candidates?: number | null, total?: number | null } | undefined
+
+    return {
+      active: Number(row?.active ?? 0),
+      candidates: Number(row?.candidates ?? 0),
+      total: Number(row?.total ?? 0),
+    }
+  }
+
+  private saveVersion(memory: MemoryEntry, reason: string) {
+    this.db.prepare(`
+      INSERT INTO memory_versions (id, memory_id, version, snapshot, reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      crypto.randomUUID(),
+      memory.id,
+      memory.version,
+      JSON.stringify(memory),
+      reason,
+      Date.now(),
+    )
+  }
+
+  private readNow(id: string): MemoryEntry | undefined {
+    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as unknown as MemoryRow | undefined
+    return row ? rowToMemory(row) : undefined
+  }
+
+  private migrateLegacyJson(path: string) {
+    if (!existsSync(path))
+      return
+
+    const migrated = this.db.prepare('SELECT value FROM meta WHERE key = ?').get('legacy_json_migrated') as { value?: string } | undefined
+    if (migrated)
+      return
+
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+      const records = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { entries?: unknown }).entries)
+          ? (parsed as { entries: unknown[] }).entries
+          : []
+
+      for (const raw of records) {
+        if (!raw || typeof raw !== 'object')
+          continue
+        const entry = raw as Record<string, unknown>
+        if (typeof entry.description !== 'string' || typeof entry.body !== 'string')
+          continue
+
+        const text = `${entry.description}\n${entry.body}`
+        this.writeNow({
+          ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
+          type: 'other',
+          level: 2,
+          description: entry.description,
+          body: entry.body,
+          status: 'active',
+          confidence: 0.8,
+          importance: 0.6,
+          stability: 90,
+          sensitivity: isSensitiveFact(text) || isLifeSensitiveFact(text) ? 'sensitive' : 'normal',
+          needsConfirmation: false,
+          sourceMessageIds: [],
+          tags: ['migrated'],
+          ...(typeof entry.createdAt === 'number' ? { createdAt: entry.createdAt } : {}),
+          ...(typeof entry.updatedAt === 'number' ? { updatedAt: entry.updatedAt } : {}),
+        })
+      }
+
+      this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run('legacy_json_migrated', String(Date.now()))
+    }
+    catch (error) {
+      console.warn('[memory] Failed to migrate legacy JSON:', error)
+    }
+  }
+}

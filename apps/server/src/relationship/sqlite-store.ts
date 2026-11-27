@@ -1,0 +1,124 @@
+import type { DatabaseSync } from 'node:sqlite'
+
+import type { RelationshipSnapshot } from '@aigirl/shared'
+import { clampAffinity, relationshipStageForAffinity, relationshipStageLabel } from '@aigirl/shared'
+
+interface StoredRelationship {
+  affinity: number
+  dailyDate: string
+  dailyDelta: number
+  lastDelta: number
+  lastReason: string
+  updatedAt: number
+}
+
+const DEFAULT_AFFINITY = 55
+
+function chinaDateKey(now: number): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Shanghai',
+  }).format(new Date(now))
+}
+
+function defaultState(now: number): StoredRelationship {
+  return {
+    affinity: DEFAULT_AFFINITY,
+    dailyDate: chinaDateKey(now),
+    dailyDelta: 0,
+    lastDelta: 0,
+    lastReason: '初始关系状态',
+    updatedAt: now,
+  }
+}
+
+function parseState(raw: string, now: number): StoredRelationship {
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredRelationship>
+    return {
+      affinity: clampAffinity(Number(parsed.affinity ?? DEFAULT_AFFINITY)),
+      dailyDate: typeof parsed.dailyDate === 'string' ? parsed.dailyDate : chinaDateKey(now),
+      dailyDelta: Number.isFinite(parsed.dailyDelta) ? Number(parsed.dailyDelta) : 0,
+      lastDelta: Number.isFinite(parsed.lastDelta) ? Number(parsed.lastDelta) : 0,
+      lastReason: typeof parsed.lastReason === 'string' ? parsed.lastReason : '',
+      updatedAt: Number.isFinite(parsed.updatedAt) ? Number(parsed.updatedAt) : now,
+    }
+  }
+  catch {
+    return defaultState(now)
+  }
+}
+
+export class SqliteRelationshipStore {
+  constructor(private readonly db: DatabaseSync) {}
+
+  get(characterId: string): RelationshipSnapshot {
+    const state = this.readState(characterId)
+    const stage = relationshipStageForAffinity(state.affinity)
+    return {
+      affinity: state.affinity,
+      stage,
+      stageLabel: relationshipStageLabel(stage),
+      lastDelta: state.lastDelta,
+      lastReason: state.lastReason,
+      updatedAt: state.updatedAt,
+    }
+  }
+
+  applyDelta(
+    characterId: string,
+    rawDelta: number,
+    reason: string,
+    now = Date.now(),
+  ): RelationshipSnapshot {
+    const state = this.readState(characterId)
+    const dateKey = chinaDateKey(now)
+    const dailyDelta = state.dailyDate === dateKey ? state.dailyDelta : 0
+    const requested = Math.max(-3, Math.min(3, Math.round(Number(rawDelta) || 0)))
+    const cappedDaily = Math.max(-10, Math.min(10, dailyDelta + requested))
+    const actualDelta = cappedDaily - dailyDelta
+
+    state.affinity = clampAffinity(state.affinity + actualDelta)
+    state.dailyDate = dateKey
+    state.dailyDelta = cappedDaily
+    state.lastDelta = actualDelta
+    state.lastReason = reason.trim().slice(0, 200)
+    state.updatedAt = now
+    this.writeState(characterId, state)
+
+    const stage = relationshipStageForAffinity(state.affinity)
+    return {
+      affinity: state.affinity,
+      stage,
+      stageLabel: relationshipStageLabel(stage),
+      lastDelta: state.lastDelta,
+      lastReason: state.lastReason,
+      updatedAt: state.updatedAt,
+    }
+  }
+
+  private readState(characterId: string): StoredRelationship {
+    const row = this.db.prepare(
+      'SELECT state FROM relationship_state WHERE character_id = ?',
+    ).get(characterId) as { state?: string } | undefined
+    const now = Date.now()
+    if (!row?.state) {
+      const created = defaultState(now)
+      this.writeState(characterId, created)
+      return created
+    }
+    return parseState(row.state, now)
+  }
+
+  private writeState(characterId: string, state: StoredRelationship) {
+    this.db.prepare(`
+      INSERT INTO relationship_state (character_id, state, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(character_id) DO UPDATE SET
+        state = excluded.state,
+        updated_at = excluded.updated_at
+    `).run(characterId, JSON.stringify(state), state.updatedAt)
+  }
+}

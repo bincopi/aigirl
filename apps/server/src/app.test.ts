@@ -1,0 +1,283 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { createApp } from './app'
+import { OpenAICompatibleRuntime } from './chat/openai'
+import { openDatabase } from './db/database'
+import { SqliteConversationStore } from './conversation/sqlite-store'
+import { MemoryExtractor } from './memory/extractor'
+import { SqliteMemoryStore } from './memory/sqlite-store'
+import { SqliteRelationshipStore } from './relationship/sqlite-store'
+import { LifeEngine } from './life/engine'
+
+import type { CompactResponse, ConversationContext } from '@aigirl/shared'
+import type { ContextCompactorLike } from './context/compactor'
+
+const temporaryDirectories: string[] = []
+const databases: DatabaseSync[] = []
+
+function emptyContext(): ConversationContext {
+  return {
+    summary: '',
+    coveredMessageIds: [],
+    version: 0,
+    estimatedTokens: 0,
+    updatedAt: 0,
+  }
+}
+
+function createTestCompactor(): ContextCompactorLike {
+  return {
+    inspect: () => ({
+      shouldCompact: false,
+      estimatedTokens: 0,
+      compactableCount: 0,
+    }),
+    compact: async (input): Promise<CompactResponse> => ({
+      context: input.context ?? emptyContext(),
+      compacted: false,
+      compactedCount: 0,
+      factsSaved: 0,
+    }),
+  }
+}
+
+function createTestExtractor(): MemoryExtractor {
+  return {
+    extract: async () => 0,
+  } as unknown as MemoryExtractor
+}
+
+async function createTestApp(compactor: ContextCompactorLike = createTestCompactor()) {
+  const directory = await mkdtemp(join(tmpdir(), 'aigirl-app-'))
+  temporaryDirectories.push(directory)
+  const database = openDatabase(join(directory, 'memory.db'))
+  databases.push(database)
+  const memoryStore = new SqliteMemoryStore(database)
+  const conversationStore = new SqliteConversationStore(database)
+  const relationshipStore = new SqliteRelationshipStore(database)
+  const lifeEngine = new LifeEngine(database, 'mai')
+  const runtime = new OpenAICompatibleRuntime({
+    baseURL: 'https://example.com/v1',
+    defaultModel: 'test-model',
+    memoryStore,
+    memoryToolsEnabled: true,
+  })
+  const app = createApp({
+    runtime,
+    memoryStore,
+    compactor,
+    conversationStore,
+    memoryExtractor: createTestExtractor(),
+    relationshipStore,
+    lifeEngine,
+  })
+  return { app, memoryStore, conversationStore, relationshipStore, lifeEngine, database }
+}
+
+afterEach(async () => {
+  for (const database of databases.splice(0))
+    database.close()
+  await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+describe('api', () => {
+  it('exposes the current simulated life', async () => {
+    const { app } = await createTestApp()
+    const response = await app.request('/api/v1/life/today')
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      date: string
+      plan: unknown[]
+      context: string
+    }
+    expect(body.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(body.plan.length).toBeGreaterThan(0)
+    expect(body.context).toContain('当前生活')
+  })
+
+  it('reports capabilities and character identity', async () => {
+    const { app } = await createTestApp()
+    const response = await app.request('/api/v1/health')
+    const body = await response.json() as {
+      ok: boolean
+      character: { name: string }
+      capabilities: { browserTts: boolean, realtimeVoice: boolean, memoryCandidates: boolean }
+      candidateCount: number
+    }
+
+    expect(response.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.character.name).toBe('樱岛麻衣')
+    expect(body.capabilities.browserTts).toBe(true)
+    expect(body.capabilities.realtimeVoice).toBe(false)
+    expect(body.capabilities.memoryCandidates).toBe(true)
+    expect(body.candidateCount).toBe(0)
+  })
+
+  it('reports the initial relationship state', async () => {
+    const { app } = await createTestApp()
+    const response = await app.request('/api/v1/relationship')
+    const body = await response.json() as {
+      affinity: number
+      stage: string
+      stageLabel: string
+    }
+
+    expect(response.status).toBe(200)
+    expect(body.affinity).toBe(55)
+    expect(body.stage).toBe('close')
+    expect(body.stageLabel).toBe('亲近')
+  })
+
+  it('creates, lists, confirms, and deletes memory', async () => {
+    const { app } = await createTestApp()
+    const create = await app.request('/api/v1/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'preference',
+        description: '喜欢雨天',
+        body: '对方说下雨的时候反而更容易安静下来。',
+        needsConfirmation: true,
+      }),
+    })
+    expect(create.status).toBe(201)
+    const created = await create.json() as { entry: { id: string, status: string } }
+    expect(created.entry.status).toBe('candidate')
+
+    const all = await app.request('/api/v1/memory')
+    const listed = await all.json() as { entries: Array<{ id: string }> }
+    expect(listed.entries).toHaveLength(1)
+
+    const confirm = await app.request(`/api/v1/memory/${created.entry.id}/confirm`, { method: 'POST' })
+    expect(confirm.status).toBe(200)
+    const confirmed = await confirm.json() as { entry: { status: string } }
+    expect(confirmed.entry.status).toBe('active')
+
+    const remove = await app.request(`/api/v1/memory/${created.entry.id}`, { method: 'DELETE' })
+    expect(remove.status).toBe(200)
+
+    const after = await app.request('/api/v1/memory')
+    const afterBody = await after.json() as { entries: unknown[] }
+    expect(afterBody.entries).toHaveLength(0)
+  })
+
+  it('keeps reserved endpoints explicit', async () => {
+    const { app } = await createTestApp()
+    const tts = await app.request('/api/v1/tts', { method: 'POST' })
+    const realtime = await app.request('/api/v1/realtime')
+    expect(tts.status).toBe(501)
+    expect(realtime.status).toBe(501)
+  })
+
+  it('returns a compacted context through the manual endpoint', async () => {
+    const context: ConversationContext = {
+      summary: '较早的对话已经整理。',
+      coveredMessageIds: ['m1'],
+      version: 1,
+      estimatedTokens: 120,
+      updatedAt: 1,
+    }
+    const { app } = await createTestApp({
+      inspect: () => ({
+        shouldCompact: true,
+        estimatedTokens: 120,
+        compactableCount: 1,
+      }),
+      compact: async () => ({
+        context,
+        compacted: true,
+        compactedCount: 1,
+        factsSaved: 0,
+      }),
+    })
+
+    const response = await app.request('/api/v1/compact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ id: 'm1', role: 'user', content: '很久以前说过的话。' }],
+        force: true,
+      }),
+    })
+    const body = await response.json() as { context: ConversationContext }
+
+    expect(response.status).toBe(200)
+    expect(body.context.summary).toBe('较早的对话已经整理。')
+    expect(body.context.coveredMessageIds).toEqual(['m1'])
+  })
+
+  it('emits context-summary before a compacted chat reply', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-chat-context-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const memoryStore = new SqliteMemoryStore(database)
+    const conversationStore = new SqliteConversationStore(database)
+    const relationshipStore = new SqliteRelationshipStore(database)
+    const lifeEngine = new LifeEngine(database, 'mai')
+    const context: ConversationContext = {
+      summary: '用户喜欢无糖乌龙茶。',
+      coveredMessageIds: ['m1'],
+      version: 1,
+      estimatedTokens: 500,
+      updatedAt: 1,
+    }
+    const runtime = {
+      async *stream() {
+        yield { type: 'text' as const, text: '记得。' }
+        yield { type: 'done' as const }
+      },
+    } as unknown as OpenAICompatibleRuntime
+    const compactor: ContextCompactorLike = {
+      inspect: () => ({
+        shouldCompact: true,
+        estimatedTokens: 9000,
+        compactableCount: 20,
+      }),
+      compact: async () => ({
+        context,
+        compacted: true,
+        compactedCount: 20,
+        factsSaved: 0,
+      }),
+    }
+    const app = createApp({
+      runtime,
+      memoryStore,
+      compactor,
+      conversationStore,
+      memoryExtractor: createTestExtractor(),
+      relationshipStore,
+      lifeEngine,
+    })
+
+    const response = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'conv-1',
+        assistantMessageId: 'assistant-1',
+        messages: [{
+          id: 'm1',
+          role: 'user',
+          content: '你还记得吗？',
+          createdAt: 1,
+        }],
+      }),
+    })
+    const text = await response.text()
+
+    expect(response.status).toBe(200)
+    expect(text).toContain('"type":"tool"')
+    expect(text).toContain('"type":"context-summary"')
+    expect(text).toContain('"type":"text"')
+    expect(text).toContain('记得。')
+    expect(conversationStore.listRecent('conv-1')).toHaveLength(2)
+  })
+})

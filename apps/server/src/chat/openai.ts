@@ -1,0 +1,266 @@
+import OpenAI from 'openai'
+import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions'
+
+import type {
+  ChatHistoryMessage,
+  ChatStreamEvent,
+  MemoryStore,
+} from '@aigirl/shared'
+
+import { MarkerStreamParser } from '@aigirl/shared'
+
+import { createMemoryTools, executeMemoryTool } from './tools'
+
+interface OpenAIRuntimeOptions {
+  apiKey?: string | undefined
+  baseURL: string
+  defaultModel: string
+  memoryStore: MemoryStore
+  memoryToolsEnabled: boolean
+  client?: OpenAI | undefined
+}
+
+interface StreamInput {
+  systemPrompt: string
+  messages: ChatHistoryMessage[]
+  model?: string | undefined
+  temperature?: number | undefined
+  signal: AbortSignal
+}
+
+interface PendingToolCall {
+  id: string
+  name: string
+  arguments: string
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error)
+    return error.message
+  return String(error)
+}
+
+function errorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object')
+    return undefined
+  const status = (error as { status?: unknown }).status
+  return typeof status === 'number' ? status : undefined
+}
+
+function sanitizeProviderError(error: unknown): string {
+  const message = errorMessage(error)
+  if (/api[ _-]?key|authorization|bearer/i.test(message))
+    return '模型鉴权失败，请检查服务端 .env 中的 OPENAI_API_KEY。'
+  if (/model/i.test(message) && /not found|does not exist|invalid/i.test(message))
+    return '模型不可用，请检查 OPENAI_MODEL 或设置里的模型名称。'
+  if (/rate limit|429|too many requests/i.test(message))
+    return '模型请求过于频繁，请稍后再试。'
+  if (/base.?url|fetch failed|econnrefused|network/i.test(message))
+    return '无法连接模型服务，请检查 OPENAI_BASE_URL 和网络。'
+  return message.slice(0, 500) || '模型请求失败。'
+}
+
+export class OpenAICompatibleRuntime {
+  readonly id = 'openai-compatible'
+  readonly label = 'OpenAI 兼容接口'
+  readonly capabilities = {
+    streaming: true,
+    tools: true,
+    realtime: false,
+  }
+
+  private readonly client: OpenAI | undefined
+
+  constructor(private readonly options: OpenAIRuntimeOptions) {
+    this.client = options.client ?? (options.apiKey
+      ? new OpenAI({
+          apiKey: options.apiKey,
+          baseURL: options.baseURL,
+        })
+      : undefined)
+  }
+
+  async *stream(input: StreamInput): AsyncIterable<ChatStreamEvent> {
+    if (!this.client) {
+      yield {
+        type: 'error',
+        code: 'NOT_CONFIGURED',
+        message: '还没有配置模型 API Key。请在项目根目录的 .env 中设置 OPENAI_API_KEY。',
+      }
+      return
+    }
+
+    const model = input.model?.trim() || this.options.defaultModel
+    const sourceMessageIds = input.messages
+      .filter(message => message.role === 'user' && message.id)
+      .slice(-1)
+      .map(message => message.id as string)
+    const tools = this.options.memoryToolsEnabled
+      ? createMemoryTools(this.options.memoryStore, sourceMessageIds)
+      : undefined
+    const messages: ChatCompletionMessageParam[] = [
+      { role: 'system', content: input.systemPrompt },
+      ...input.messages.map(message => ({
+        role: message.role,
+        content: message.content,
+      }) satisfies ChatCompletionMessageParam),
+    ]
+
+    let toolsAvailable = !!tools?.length
+
+    for (let round = 0; round < 4; round += 1) {
+      input.signal.throwIfAborted()
+      const parser = new MarkerStreamParser()
+      const toolCalls = new Map<number, PendingToolCall>()
+      let assistantText = ''
+      let emittedAnything = false
+
+      try {
+        const stream = await this.client.chat.completions.create({
+          model,
+          messages,
+          stream: true,
+          temperature: input.temperature ?? 0.85,
+          ...(toolsAvailable && tools ? { tools, tool_choice: 'auto' as const } : {}),
+        }, { signal: input.signal })
+
+        for await (const chunk of stream) {
+          const choice = chunk.choices[0]
+          if (!choice)
+            continue
+
+          const content = choice.delta?.content ?? ''
+          if (content) {
+            assistantText += content
+            for (const event of parser.push(content)) {
+              if (event.type === 'text' && !event.text)
+                continue
+              emittedAnything = true
+              yield event
+            }
+          }
+
+          for (const delta of choice.delta?.tool_calls ?? []) {
+            const index = delta.index ?? 0
+            const current = toolCalls.get(index) ?? {
+              id: '',
+              name: '',
+              arguments: '',
+            }
+
+            if (delta.id)
+              current.id = delta.id
+            if (delta.function?.name)
+              current.name += delta.function.name
+            if (delta.function?.arguments)
+              current.arguments += delta.function.arguments
+            toolCalls.set(index, current)
+          }
+        }
+      }
+      catch (error) {
+        if (input.signal.aborted)
+          return
+
+        const status = errorStatus(error)
+        if (toolsAvailable && (status === 400 || status === 404)) {
+          toolsAvailable = false
+          continue
+        }
+
+        for (const event of parser.flush()) {
+          if (event.type === 'text' && !event.text)
+            continue
+          yield event
+        }
+        yield {
+          type: 'error',
+          code: 'PROVIDER_ERROR',
+          message: sanitizeProviderError(error),
+        }
+        return
+      }
+
+      for (const event of parser.flush()) {
+        if (event.type === 'text' && !event.text)
+          continue
+        emittedAnything = true
+        yield event
+      }
+
+      const settledCalls = [...toolCalls.values()].filter(call => call.name)
+      if (settledCalls.length === 0) {
+        if (!emittedAnything) {
+          yield {
+            type: 'error',
+            code: 'EMPTY_RESPONSE',
+            message: '模型没有返回内容。请检查模型名称或稍后重试。',
+          }
+        }
+        yield { type: 'done' }
+        return
+      }
+
+      const assistantToolCalls = settledCalls.map((call, index) => ({
+        id: call.id || `call_${round}_${index}`,
+        type: 'function' as const,
+        function: {
+          name: call.name,
+          arguments: call.arguments || '{}',
+        },
+      }))
+
+      messages.push({
+        role: 'assistant',
+        content: assistantText || null,
+        tool_calls: assistantToolCalls,
+      })
+
+      for (const call of assistantToolCalls) {
+        yield {
+          type: 'tool',
+          name: call.function.name,
+          status: 'start',
+        }
+        try {
+          const result = await executeMemoryTool(
+            this.options.memoryStore,
+            call.function.name,
+            call.function.arguments,
+            sourceMessageIds,
+          )
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: result,
+          })
+          yield {
+            type: 'tool',
+            name: call.function.name,
+            status: 'done',
+          }
+        }
+        catch (error) {
+          const message = errorMessage(error)
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: `工具执行失败：${message}`,
+          })
+          yield {
+            type: 'tool',
+            name: call.function.name,
+            status: 'error',
+            detail: message.slice(0, 200),
+          }
+        }
+      }
+    }
+
+    yield {
+      type: 'error',
+      code: 'TOOL_LOOP_LIMIT',
+      message: '工具调用轮次太多，请重新发送消息。',
+    }
+  }
+}
