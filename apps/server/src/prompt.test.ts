@@ -165,6 +165,25 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('不要提前说还没发生的事')
     expect(prompt).toContain('正在新剧拍摄')
   })
+
+  it('adds shareable events as an optional background, not a to-do list', () => {
+    const prompt = buildSystemPrompt({
+      character: MAI_CHARACTER,
+      memories: [],
+      lifeContext: '当前生活（背景，不要逐条播报）：\n- 现在 14:12，正在新剧拍摄。',
+      shareContext: [
+        '这些是你自己这几天的经历（背景，不要一次全说完）：',
+        '- 昨天剧本围读，现场气氛不错，收工后还多聊了几句。',
+        '- 最多挑一件和当前话题自然相关的说，也可以完全不说；不要按顺序播报，不要为了用上它们而硬转话题。',
+      ].join('\n'),
+    })
+
+    expect(prompt).toContain('这些是你自己这几天的经历')
+    expect(prompt).toContain('昨天剧本围读')
+    expect(prompt).toContain('也可以完全不说')
+    // It must not read like an instruction to report back.
+    expect(prompt).not.toContain('主动告诉用户')
+  })
 })
 
 describe('relationship history in the prompt', () => {

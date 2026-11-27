@@ -99,6 +99,8 @@ export function buildSystemPrompt(input: {
   lifeContext?: string | undefined
   /** Recent relationship history, written as atmosphere rather than numbers. */
   relationshipHistory?: string | undefined
+  /** Things she lived through while the user was away and may bring up. */
+  shareContext?: string | undefined
 }): string {
   const name = input.userName?.trim() || '你'
   const now = input.now ?? new Date()
@@ -145,6 +147,10 @@ export function buildSystemPrompt(input: {
       '',
       input.lifeContext.trim(),
     )
+  }
+
+  if (input.shareContext?.trim()) {
+    parts.push('', input.shareContext.trim())
   }
 
   parts.push(

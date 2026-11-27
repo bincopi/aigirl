@@ -43,6 +43,20 @@ export function formatDateTime(timestamp: number): string {
   return new Date(timestamp + SHANGHAI_OFFSET_MS).toISOString().slice(5, 16).replace('T', ' ')
 }
 
+/** How a person would refer to a past date: 昨天 / 前天 / 3 天前 / 11/24. */
+export function relativeDayLabel(date: string, today: string): string {
+  const diff = Math.round((dateKeyToTimestamp(today) - dateKeyToTimestamp(date)) / DAY_MS)
+  if (diff <= 0)
+    return '今天'
+  if (diff === 1)
+    return '昨天'
+  if (diff === 2)
+    return '前天'
+  if (diff <= 7)
+    return `${diff} 天前`
+  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
+}
+
 export function weekStart(date: string): string {
   const day = weekday(date)
   const offset = day === 0 ? -6 : 1 - day

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createApp } from './app'
 import { OpenAICompatibleRuntime } from './chat/openai'
@@ -374,5 +374,69 @@ describe('conversation recovery', () => {
     const body = await response.json() as { conversationId: string | null, messages: unknown[] }
     expect(body.conversationId).toBeNull()
     expect(body.messages).toEqual([])
+  })
+})
+
+describe('share queue in a chat turn', () => {
+  it('offers what she lived through while he was away, then counts the offer', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-share-chat-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const memoryStore = new SqliteMemoryStore(database)
+    const conversationStore = new SqliteConversationStore(database)
+    const relationshipStore = new SqliteRelationshipStore(database)
+    const lifeEngine = new LifeEngine(database, 'mai')
+
+    // A first visit in the morning, then he comes back the next evening: the
+    // whole day passed without him.
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-25T09:00:00+08:00'))
+      lifeEngine.advanceTo(new Date())
+      vi.setSystemTime(new Date('2026-11-26T20:00:00+08:00'))
+
+      let seenPrompt = ''
+      const runtime = {
+        async *stream(input: { systemPrompt: string }) {
+          seenPrompt = input.systemPrompt
+          yield { type: 'text' as const, text: '今天拍了点东西。' }
+          yield { type: 'done' as const }
+        },
+      } as unknown as OpenAICompatibleRuntime
+      const app = createApp({
+        runtime,
+        memoryStore,
+        compactor: createTestCompactor(),
+        conversationStore,
+        memoryExtractor: createTestExtractor(),
+        relationshipStore,
+        lifeEngine,
+      })
+
+      const response = await app.request('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId: 'conv-share',
+          assistantMessageId: 'assistant-share',
+          messages: [{ id: 'u-share', role: 'user', content: '最近怎么样？', createdAt: Date.now() }],
+        }),
+      })
+      await response.text()
+
+      expect(seenPrompt).toContain('这些是你自己这几天的经历')
+      expect(seenPrompt).toContain('也可以完全不说')
+      // No raw dates: she should say "昨天", not "2026-11-25".
+      expect(seenPrompt).not.toMatch(/\d{4}-\d{2}-\d{2}/)
+
+      const row = database.prepare(
+        'SELECT SUM(offer_count) AS total FROM life_share_queue',
+      ).get() as { total: number | null }
+      expect(row.total).toBeGreaterThan(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })

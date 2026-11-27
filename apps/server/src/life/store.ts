@@ -56,6 +56,30 @@ interface StateRow {
   state: string
 }
 
+export interface QueuedShare {
+  eventId: string
+  date: string
+  kind: string
+  title: string
+  detail: string
+  importance: number
+  queuedAt: number
+  expiresAt: number
+  offerCount: number
+}
+
+interface ShareRow {
+  event_id: string
+  date: string
+  kind: string
+  title: string
+  detail: string
+  importance: number
+  queued_at: number
+  expires_at: number
+  offer_count: number
+}
+
 const BLOCK_KINDS = new Set<string>([
   'sleep',
   'routine',
@@ -388,8 +412,109 @@ export class LifeStore {
     `).run(now, this.characterId, before)
   }
 
-  readState(now: number): LifeState {
-    const row = this.db.prepare(`
+  /**
+   * Events that ended while the user was away, in the order she lived them.
+   *
+   * Only meaningful, non-sensitive events are queued; sleep and meals are noise.
+   */
+  listEventsForSharing(after: number, cutoff: number): LifeEvent[] {
+    const rows = this.db.prepare(`
+      SELECT id, date, start_at, end_at, kind, title, summary, outcome,
+             importance, status, thread_id
+      FROM life_events
+      WHERE character_id = ?
+        AND status = 'resolved'
+        AND end_at > ?
+        AND end_at <= ?
+        AND importance >= 0.3
+      ORDER BY end_at ASC
+    `).all(this.characterId, after, cutoff) as unknown as EventRow[]
+    return rows.map(rowToEvent)
+  }
+
+  /**
+   * Only recent events, and only those that happened while the user was gone.
+   *
+   * An event from an earlier session was already visible in the life context of
+   * that session; re-offering it weeks later would be her repeating herself.
+   */
+  enqueueShare(input: {
+    eventId: string
+    date: string
+    kind: string
+    title: string
+    detail: string
+    importance: number
+    queuedAt: number
+    expiresAt: number
+  }): void {
+    this.db.prepare(`
+      INSERT OR IGNORE INTO life_share_queue
+        (event_id, character_id, date, kind, title, detail, importance,
+         queued_at, expires_at, offer_count)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    `).run(
+      input.eventId,
+      this.characterId,
+      input.date,
+      input.kind,
+      input.title,
+      input.detail,
+      input.importance,
+      input.queuedAt,
+      input.expiresAt,
+    )
+  }
+
+  /**
+   * Pending items, best first: important, fresh, and not yet offered twice.
+   *
+   * An item offered once can come back if it still did not fit, but it must not
+   * be offered forever.
+   */
+  listPendingShares(now: number, limit = 3): QueuedShare[] {
+    const rows = this.db.prepare(`
+      SELECT event_id, date, kind, title, detail, importance, queued_at, expires_at, offer_count
+      FROM life_share_queue
+      WHERE character_id = ?
+        AND expires_at > ?
+        AND offer_count < 2
+      ORDER BY importance DESC, queued_at DESC
+      LIMIT ?
+    `).all(this.characterId, now, limit) as unknown as ShareRow[]
+    return rows.map(row => ({
+      eventId: row.event_id,
+      date: row.date,
+      kind: row.kind,
+      title: row.title,
+      detail: row.detail,
+      importance: row.importance,
+      queuedAt: row.queued_at,
+      expiresAt: row.expires_at,
+      offerCount: row.offer_count,
+    }))
+  }
+
+  markSharesOffered(eventIds: string[]): void {
+    if (eventIds.length === 0)
+      return
+    const statement = this.db.prepare(`
+      UPDATE life_share_queue
+      SET offer_count = offer_count + 1
+      WHERE character_id = ? AND event_id = ?
+    `)
+    for (const eventId of eventIds)
+      statement.run(this.characterId, eventId)
+  }
+
+  pruneShareQueue(now: number, keepUntil: number): void {
+    this.db.prepare(`
+      DELETE FROM life_share_queue
+      WHERE character_id = ? AND (expires_at <= ? OR queued_at < ?)
+    `).run(this.characterId, now, keepUntil)
+  }
+
+  readState(now: number): LifeState {    const row = this.db.prepare(`
       SELECT state FROM character_state WHERE character_id = ?
     `).get(this.characterId) as unknown as StateRow | undefined
     if (!row)

@@ -167,6 +167,25 @@ CREATE TABLE IF NOT EXISTS life_threads (
 
 CREATE INDEX IF NOT EXISTS idx_life_threads_character_status
   ON life_threads(character_id, status);
+
+-- Internal only: events she has lived through and may bring up later, once the
+-- chat is open again. Nothing here is pushed or shown; the model just gets a
+-- short background list and decides whether it fits the conversation.
+CREATE TABLE IF NOT EXISTS life_share_queue (
+  event_id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  importance REAL NOT NULL,
+  queued_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  offer_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_life_share_queue_pending
+  ON life_share_queue(character_id, expires_at, offer_count);
 `
 
 export function openDatabase(path: string): DatabaseSync {
@@ -205,6 +224,23 @@ export function openDatabase(path: string): DatabaseSync {
         AND stability > 180;
     `)
     db.exec('PRAGMA user_version = 4')
+  }
+  if (version < 5) {
+    // An earlier build of the share queue tracked `offered_at`, which nothing
+    // read. The counter alone decides when an item is done; drop the column so
+    // the two cannot disagree.
+    const columns = db.prepare('PRAGMA table_info(life_share_queue)').all() as Array<{ name: string }>
+    if (columns.some(column => column.name === 'offered_at')) {
+      // The old index covers `offered_at` and blocks the drop; recreate it
+      // afterwards on the column that survived.
+      db.exec('DROP INDEX IF EXISTS idx_life_share_queue_pending')
+      db.exec('ALTER TABLE life_share_queue DROP COLUMN offered_at')
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_life_share_queue_pending
+        ON life_share_queue(character_id, expires_at, offer_count)
+    `)
+    db.exec('PRAGMA user_version = 5')
   }
   return db
 }

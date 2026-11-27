@@ -20,11 +20,29 @@ import {
   endOfDay,
   formatClock,
   LIFE_TIMEZONE,
+  relativeDayLabel,
   startOfDay,
 } from './time'
 
+import type { QueuedShare } from './store'
+
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_CATCH_UP_DAYS = 14
+/** How long a lived-through event stays worth mentioning. */
+const SHARE_TTL_MS = 3 * DAY_MS
+/** Items older than this are dropped even if their TTL somehow says otherwise. */
+const SHARE_RETENTION_MS = 14 * DAY_MS
+/**
+ * Only a real absence counts as "she lived through this without him".
+ *
+ * Between two turns of an ongoing conversation the clock also advances, but
+ * nothing is missed there: the event was already part of the life context the
+ * model was handed. Ninety minutes is roughly the line between "stepped away"
+ * and "still here".
+ */
+const SHARE_MIN_GAP_MS = 90 * 60 * 1000
+/** Event kinds that are never worth bringing up on her own. */
+const SHARE_QUIET_KINDS = new Set(['sleep', 'routine', 'meal', 'rest'])
 
 const MOOD_LABELS: Record<LifeMood, string> = {
   calm: '平静',
@@ -42,10 +60,10 @@ function clamp(value: number): number {
 
 function energyLabel(value: number): string {
   if (value >= 70)
-    return '充沛'
+    return '还可以'
   if (value >= 40)
     return '一般'
-  return '疲惫'
+  return '不太够'
 }
 
 function stressLabel(value: number): string {
@@ -103,18 +121,6 @@ function applyEvent(state: LifeState, event: LifeEvent, now: number): void {
   state.updatedAt = now
 }
 
-function relativeDayLabel(date: string, today: string): string {
-  const dayMs = 86_400_000
-  const diff = Math.round((dateKeyToTimestamp(today) - dateKeyToTimestamp(date)) / dayMs)
-  if (diff === 1)
-    return '昨天'
-  if (diff === 2)
-    return '前天'
-  if (diff > 2 && diff <= 7)
-    return `${diff} 天前`
-  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
-}
-
 function buildContext(input: {
   now: number
   state: LifeState
@@ -133,9 +139,11 @@ function buildContext(input: {
     ? input.upcoming.map(block => `${formatClock(block.startAt)} ${block.title}`).join('；')
     : '没有特别的安排'
   const recent = input.recentEvents.length > 0
-    ? input.recentEvents
-        .map(event => (event.outcome || event.title).replace(/[。；]+$/, ''))
-        .join('；')
+    ? [...new Set(
+        input.recentEvents
+          .map(event => (event.outcome || event.title).replace(/[。；]+$/, '').trim())
+          .filter(Boolean),
+      )].join('；')
     : '今天暂时没什么特别的事'
   const thread = input.threads[0]?.title || '没有特别惦记的事'
 
@@ -218,10 +226,14 @@ export class LifeEngine {
     while (date <= toDate) {
       const dayEnd = endOfDay(dateKeyToTimestamp(date))
       const cutoff = date === toDate ? nowMs : dayEnd
+      const previous = clock.lastAdvancedAt
 
       this.withTransaction(() => {
         this.ensureDay(date, nowMs, clock.seedVersion)
         this.resolveDue(date, cutoff, nowMs)
+        // Any event resolved after the user last looked at the app is something
+        // she can bring up herself on the next visit.
+        this.queueShareableEvents(previous, cutoff, cutoff - previous)
         if (cutoff >= dayEnd)
           this.finishDay(date, nowMs)
         this.store.writeClock({
@@ -232,6 +244,10 @@ export class LifeEngine {
         })
       })
 
+      // Keep the in-memory clock in step with the store so the next day only
+      // scans its own window instead of re-walking the whole gap.
+      clock.simulatedAt = cutoff
+      clock.lastAdvancedAt = cutoff
       date = addDays(date, 1)
     }
 
@@ -277,6 +293,87 @@ export class LifeEngine {
 
   getContext(now: Date): string {
     return this.getToday(now).context
+  }
+
+  /**
+   * One advance, then everything the chat turn needs from the life system.
+   *
+   * Both are read in the same call so a turn never advances the clock twice and
+   * the life slice and the share queue always describe the same moment.
+   */
+  getChatView(now: Date): { context: string, shares: QueuedShare[] } {
+    const snapshot = this.getToday(now)
+    const nowMs = now.getTime()
+    this.store.pruneShareQueue(nowMs, nowMs - SHARE_RETENTION_MS)
+    // Anything already shown as "最近" in the life slice is in the prompt; the
+    // share block must not repeat it back to her in the same turn.
+    const alreadyTold = new Set(snapshot.recentEvents.map(event => event.id))
+    const shares = this.store.listPendingShares(nowMs, 4)
+      .filter(item => !alreadyTold.has(item.eventId))
+      .slice(0, 2)
+    return {
+      context: snapshot.context,
+      shares,
+    }
+  }
+
+  /**
+   * Everything she could bring up herself on this visit.
+   *
+   * Reading is separate from marking as offered: opening the app and reading
+   * the page must not use up an item's chances.
+   */
+  getPendingShares(now: Date): QueuedShare[] {
+    return this.getChatView(now).shares
+  }
+
+  markSharesOffered(eventIds: string[]): void {
+    this.store.markSharesOffered(eventIds)
+  }
+
+  /**
+   * Queue events that ended while the user was away.
+   *
+   * Both gates matter: the event must have ended after the user last looked,
+   * and the gap must be long enough that they actually missed it. A long gap is
+   * also what keeps the queue from filling up during an ordinary conversation —
+   * between turns nothing is missed, because the event was part of the life
+   * context the last turn's prompt carried.
+   */
+  private queueShareableEvents(after: number, cutoff: number, sinceLastVisit: number): void {
+    if (sinceLastVisit < SHARE_MIN_GAP_MS)
+      return
+    const ended = this.store.listEventsForSharing(after, cutoff)
+    if (ended.length === 0)
+      return
+
+    const pending = this.store.listPendingShares(cutoff, 50)
+    const queuedIds = new Set(pending.map(item => item.eventId))
+    // The same outcome text means the same moment; do not offer it twice.
+    const queuedDetails = new Set(pending.map(item => item.detail))
+
+    for (const event of ended) {
+      if (SHARE_QUIET_KINDS.has(event.kind) || event.importance < 0.3)
+        continue
+      const detail = (event.outcome || event.summary || event.title).replace(/[。；;]+$/, '').trim().slice(0, 120)
+      if (!detail || queuedIds.has(event.id) || queuedDetails.has(detail))
+        continue
+
+      queuedIds.add(event.id)
+      queuedDetails.add(detail)
+      this.store.enqueueShare({
+        eventId: event.id,
+        date: dateKey(event.endAt),
+        kind: event.kind,
+        title: event.title,
+        detail,
+        importance: event.importance,
+        queuedAt: cutoff,
+        // Measured from when it ended, not from when it was queued: after a
+        // two-week catch-up the oldest days are already stale.
+        expiresAt: event.endAt + SHARE_TTL_MS,
+      })
+    }
   }
 
   private ensureDay(date: string, now: number, seedVersion: number): void {

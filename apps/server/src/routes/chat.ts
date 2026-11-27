@@ -6,6 +6,7 @@ import { estimateRequestTokens, getMessageKey, normalizeAssistantText, pruneCont
 
 import { character } from '../character'
 import { env } from '../env'
+import { formatShareContext } from '../life/share'
 import { buildSystemPrompt, formatMessageTimestamp } from '../prompt'
 import { formatRelationshipShifts } from '../relationship/shifts'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
@@ -14,9 +15,10 @@ import type { EmotionName, MemoryEntry, MemoryStore } from '@aigirl/shared'
 import type { OpenAICompatibleRuntime } from '../chat/openai'
 import type { ContextCompactorLike } from '../context/compactor'
 import type { SqliteConversationStore } from '../conversation/sqlite-store'
+import type { LifeEngine } from '../life/engine'
+import type { QueuedShare } from '../life/store'
 import type { MemoryExtractor } from '../memory/extractor'
 import type { SqliteRelationshipStore } from '../relationship/sqlite-store'
-import type { LifeEngine } from '../life/engine'
 
 const chatSchema = z.object({
   messages: z.array(historyMessageSchema).min(1).max(300),
@@ -113,12 +115,16 @@ export function createChatRoute(
       now: now.getTime(),
     })
     let lifeContext: string | undefined
+    let pendingShares: QueuedShare[] = []
     try {
-      lifeContext = lifeEngine.getContext(now)
+      const lifeView = lifeEngine.getChatView(now)
+      lifeContext = lifeView.context
+      pendingShares = lifeView.shares
     }
     catch (error) {
       console.warn('[life] Context advance failed:', error)
     }
+    const shareContext = formatShareContext({ items: pendingShares, now })
 
     const baseSystemPrompt = buildSystemPrompt({
       character,
@@ -130,6 +136,7 @@ export function createChatRoute(
       relationship,
       lifeContext,
       relationshipHistory,
+      shareContext,
     })
     const basePromptTokens = estimateRequestTokens({
       systemPrompt: baseSystemPrompt,
@@ -232,6 +239,7 @@ export function createChatRoute(
           relationship,
           lifeContext,
           relationshipHistory,
+          shareContext,
         })
         const covered = new Set(context?.coveredMessageIds ?? [])
         let modelMessages = parsed.data.messages.filter((message, index) => (
@@ -313,6 +321,17 @@ export function createChatRoute(
             createdAt: Date.now(),
             ...(lastEmotion ? { emotion: lastEmotion } : {}),
           })
+
+          // Count the offer whether or not she used it. An item that keeps not
+          // fitting quietly ages out instead of being retried every turn.
+          if (pendingShares.length > 0) {
+            try {
+              lifeEngine.markSharesOffered(pendingShares.slice(0, 2).map(item => item.eventId))
+            }
+            catch (error) {
+              console.warn('[life] Failed to mark shares as offered:', error)
+            }
+          }
 
           if (latestUser) {
             void memoryExtractor.extract({
