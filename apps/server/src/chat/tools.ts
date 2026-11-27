@@ -38,7 +38,9 @@ export function createMemoryTools(
       type: 'function',
       function: {
         name: WRITE,
-        description: 'Save or update a lasting fact that the user explicitly asked you to remember, or a stable boundary/commitment. Do not use this for inferred facts; the system extracts those as candidates.',
+        description: 'Save or update a lasting fact the user explicitly asked you to remember, '
+          + 'or a stable boundary/commitment. Do not use this for inferred facts; '
+          + 'the system extracts those as candidates.',
         parameters: {
           type: 'object',
           additionalProperties: false,

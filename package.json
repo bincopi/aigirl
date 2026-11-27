@@ -14,6 +14,8 @@
     "dev:server": "npm run dev -w @aigirl/server",
     "build": "npm run typecheck && npm run build -w @aigirl/web",
     "typecheck": "npm run typecheck -w @aigirl/shared && npm run typecheck -w @aigirl/server && npm run typecheck -w @aigirl/web",
+    "lint": "node scripts/check-repo.mjs",
+    "check": "npm run lint && npm run typecheck && npm test",
     "test": "npm run test -w @aigirl/shared && npm run test -w @aigirl/server"
   },
   "devDependencies": {
