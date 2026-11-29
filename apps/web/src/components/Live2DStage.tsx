@@ -4,10 +4,7 @@ import type { EmotionName } from '@aigirl/shared'
 import type { Live2DModel as Live2DModelType } from 'pixi-live2d-display/cubism4'
 import type { Application } from 'pixi.js'
 
-const MODEL_URL = '/live2d/haru/haru_greeter_t05.model3.json'
-
 let live2DModulePromise: Promise<typeof import('pixi-live2d-display/cubism4')> | null = null
-
 function loadLive2DModule() {
   live2DModulePromise ??= import('pixi-live2d-display/cubism4')
   return live2DModulePromise
@@ -26,6 +23,8 @@ function loadPixiModule() {
 }
 
 interface Live2DStageProps {
+  /** Public path to the `.model3.json` entry; changing it reloads the model. */
+  modelUrl: string
   emotion: EmotionName
   speaking: boolean
   onReady?: () => void
@@ -100,7 +99,7 @@ const EMOTION_PARAMETER_IDS = Array.from(
   new Set(Object.values(EMOTION_PARAMETERS).flatMap(parameters => Object.keys(parameters))),
 )
 
-export function Live2DStage({ emotion, speaking, onReady, onError }: Live2DStageProps) {
+export function Live2DStage({ modelUrl, emotion, speaking, onReady, onError }: Live2DStageProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const emotionRef = useRef(emotion)
   const speakingRef = useRef(speaking)
@@ -181,7 +180,7 @@ export function Live2DStage({ emotion, speaking, onReady, onError }: Live2DStage
 
       let loaded: Live2DModelType
       try {
-        loaded = await live2d.Live2DModel.from(MODEL_URL, {
+        loaded = await live2d.Live2DModel.from(modelUrl, {
           autoInteract: false,
           autoUpdate: true,
         })
@@ -296,7 +295,7 @@ export function Live2DStage({ emotion, speaking, onReady, onError }: Live2DStage
         app = null
       }
     }
-  }, [])
+  }, [modelUrl])
 
   return <div className="live2d-stage" ref={containerRef} aria-hidden="true" />
 }

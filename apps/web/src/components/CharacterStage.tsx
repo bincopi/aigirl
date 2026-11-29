@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { ImagePlus } from 'lucide-react'
 
@@ -7,6 +7,9 @@ import { EMOTION_LABELS, MAI_CHARACTER } from '@aigirl/shared'
 import { resolveAsset, useAssetStore } from '../store/useAssetStore'
 import { useChatStore } from '../store/useChatStore'
 import { useRelationshipStore } from '../store/useRelationshipStore'
+import { useSettingsStore } from '../store/useSettingsStore'
+import { LIVE2D_MODELS, detectAvailableModels, findLive2DModel } from '../lib/live2d-models'
+import type { Live2DModelOption } from '../lib/live2d-models'
 import { Live2DStage } from './Live2DStage'
 
 interface CharacterStageProps {
@@ -18,8 +21,31 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
   const emotion = useChatStore(state => state.emotion)
   const speaking = useChatStore(state => state.speaking)
   const relationship = useRelationshipStore(state => state.snapshot)
+  const live2dModelId = useSettingsStore(state => state.live2dModel)
+  const setLive2dModel = useSettingsStore(state => state.setLive2dModel)
+  const live2dModel = findLive2DModel(live2dModelId)
   const asset = resolveAsset(assets, emotion)
   const [live2dStatus, setLive2dStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [modelOptions, setModelOptions] = useState<readonly Live2DModelOption[]>(LIVE2D_MODELS)
+
+  // Probe which model folders actually exist (the extra ones are git-ignored),
+  // so the picker never lists an entry that would 404 on a fresh clone.
+  useEffect(() => {
+    let cancelled = false
+    void detectAvailableModels().then((models) => {
+      if (!cancelled)
+        setModelOptions(models)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Switching models reloads the renderer, so reset the readiness flag first;
+  // otherwise a stale "ready" from the previous model keeps the image hidden.
+  useEffect(() => {
+    setLive2dStatus('loading')
+  }, [live2dModel.url])
 
   return (
     <main className={`stage ${speaking ? 'is-speaking' : ''}`}>
@@ -45,6 +71,7 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
       <div className="stage-character">
         {live2dStatus !== 'failed' && (
           <Live2DStage
+            modelUrl={live2dModel.url}
             emotion={emotion}
             speaking={speaking}
             onReady={() => setLive2dStatus('ready')}
@@ -95,9 +122,23 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
           </span>
           {speaking ? '正在说话' : '在听你说话'}
         </div>
-        <button type="button" className="text-button" onClick={onOpenSettings}>
-          更换立绘
-        </button>
+        <div className="stage-footer-actions">
+          <label className="model-picker">
+            <span>模型</span>
+            <select
+              value={live2dModel.id}
+              onChange={event => setLive2dModel(event.target.value)}
+              aria-label="选择 Live2D 模型"
+            >
+              {modelOptions.map(model => (
+                <option key={model.id} value={model.id}>{model.label}</option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="text-button" onClick={onOpenSettings}>
+            更换立绘
+          </button>
+        </div>
       </footer>
     </main>
   )

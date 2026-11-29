@@ -10,6 +10,7 @@ interface SettingsState {
   temperature: number
   userName: string
   autoCompact: boolean
+  live2dModel: string
   setAutoSpeak: (value: boolean) => void
   setVoiceURI: (value: string) => void
   setRate: (value: number) => void
@@ -18,6 +19,7 @@ interface SettingsState {
   setTemperature: (value: number) => void
   setUserName: (value: string) => void
   setAutoCompact: (value: boolean) => void
+  setLive2dModel: (value: string) => void
   reset: () => void
 }
 
@@ -30,6 +32,7 @@ const defaults = {
   temperature: 0.85,
   userName: '',
   autoCompact: true,
+  live2dModel: 'haru',
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -44,6 +47,7 @@ export const useSettingsStore = create<SettingsState>()(
       setTemperature: value => set({ temperature: value }),
       setUserName: value => set({ userName: value }),
       setAutoCompact: value => set({ autoCompact: value }),
+      setLive2dModel: value => set({ live2dModel: value }),
       reset: () => set(defaults),
     }),
     {
@@ -58,6 +62,7 @@ export const useSettingsStore = create<SettingsState>()(
         temperature: state.temperature,
         userName: state.userName,
         autoCompact: state.autoCompact,
+        live2dModel: state.live2dModel,
       }),
     },
   ),

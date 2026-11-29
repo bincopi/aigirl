@@ -415,13 +415,64 @@ select:focus-visible {
   position: absolute;
   z-index: 5;
   right: clamp(24px, 4vw, 58px);
-  bottom: 30px;
+  /* Above the floating chat dock, which now occupies the bottom of the stage. */
+  bottom: clamp(120px, 18dvh, 190px);
   left: clamp(24px, 4vw, 58px);
   display: flex;
   align-items: center;
   justify-content: space-between;
   color: var(--faint);
   font-size: 11px;
+  pointer-events: none;
+}
+
+.stage-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  pointer-events: auto;
+}
+
+/* Live2D model switcher, sitting quietly in the corner. */
+.model-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--faint);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.model-picker select {
+  padding: 4px 22px 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background:
+    linear-gradient(45deg, transparent 50%, var(--faint) 50%) calc(100% - 11px) 50% / 4px 4px no-repeat,
+    linear-gradient(135deg, var(--faint) 50%, transparent 50%) calc(100% - 7px) 50% / 4px 4px no-repeat,
+    rgba(9, 17, 29, 0.72);
+  color: var(--muted);
+  font-size: 10.5px;
+  appearance: none;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: color 160ms ease, border-color 160ms ease;
+}
+
+.model-picker select:hover,
+.model-picker select:focus-visible {
+  border-color: rgba(197, 169, 125, 0.4);
+  color: var(--text);
+  outline: none;
+}
+
+.model-picker option {
+  background: #0a131f;
+  color: var(--text);
+}
+
+.stage-footer .text-button {
+  pointer-events: auto;
 }
 
 .presence {

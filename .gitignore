@@ -14,3 +14,10 @@ test-results/
 artifacts/
 开发者给的文件/*.zip
 *.bak
+
+# Live2D 模型：单个包可达数十 MB，且多为第三方同人作品，授权各不相同。
+# 只把示例模型 haru 留在仓库里，自购/自制模型放本地即可。
+apps/web/public/live2d/sparkle/
+apps/web/public/live2d/jingliu/
+apps/web/public/live2d/ruanmei/
+apps/web/public/live2d/march7/
