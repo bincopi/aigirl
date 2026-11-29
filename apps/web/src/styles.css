@@ -16,6 +16,20 @@
   --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", serif;
   --sans: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+  /* The stage is a phone screen: always 9:16, never wider. Everything inside
+   * measures against these two numbers instead of the browser viewport, so the
+   * layout looks identical in a desktop window and on a real phone. */
+  --screen-w: min(100vw, calc(100dvh * 9 / 16));
+  /* Keys unset below the frame by the notch/home bar. Real phones report these
+   * through an env() that is only non-zero when viewport-fit=cover is set. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-soft: cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 *,
@@ -27,6 +41,7 @@
 html,
 body,
 #root {
+  height: 100%;
   min-height: 100%;
 }
 
@@ -45,6 +60,18 @@ body {
   font-family: var(--sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  /* A chat app, not a document: no rubber-banding, no double-tap zoom, no
+   * grey flash when a button is tapped on iOS. */
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+#root {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 button,
@@ -89,21 +116,49 @@ select:focus-visible {
   background: rgba(145, 167, 189, 0.32);
 }
 
+/* The phone screen.
+ *
+ * 9:16 is the *narrowest* ratio allowed, not a fixed one: the card always
+ * fills the height, so a modern 19.5:9 phone gets no letterbox bars, and a
+ * desktop window gets a 9:16 card floating in the middle with a soft rim.
+ * Because the width is capped, nothing in here ever gets wider than a phone.
+ */
 .app-shell {
   position: relative;
-  min-height: 100dvh;
+  flex: none;
+  width: var(--screen-w);
   height: 100dvh;
   overflow: hidden;
+  border-radius: 26px;
+  container-type: size;
+  container-name: screen;
+  background: #050a11;
+  isolation: isolate;
+  box-shadow:
+    0 0 0 1px rgba(178, 201, 226, 0.14),
+    0 40px 120px rgba(0, 0, 0, 0.62),
+    0 0 90px rgba(63, 96, 132, 0.14);
+}
+
+/* A real phone fills the display edge to edge; there the rim would just be a
+ * hairline around the bezel. */
+@media (pointer: coarse) and (max-aspect-ratio: 3/4) {
+  .app-shell {
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 
 /* Stage */
 
 .stage {
-  position: relative;
-  isolation: isolate;
-  min-height: 100dvh;
-  height: 100dvh;
+  position: absolute;
+  z-index: 0;
+  inset: 0;
   overflow: hidden;
+  /* Keeps the grain/glow layers inside the stage's stacking context so they
+   * cannot paint over the chat dock. */
+  isolation: isolate;
   background:
     linear-gradient(90deg, rgba(7, 13, 22, 0.18), transparent 40%),
     radial-gradient(ellipse at 62% 72%, rgba(39, 67, 96, 0.28), transparent 50%);
@@ -114,7 +169,7 @@ select:focus-visible {
   z-index: -1;
   top: -28%;
   right: -16%;
-  width: min(760px, 76vw);
+  width: min(760px, 108cqw);
   aspect-ratio: 1;
   border-radius: 50%;
   background: radial-gradient(circle, rgba(126, 164, 202, 0.24), rgba(63, 96, 132, 0.08) 42%, transparent 68%);
@@ -149,55 +204,70 @@ select:focus-visible {
 .stage-identity {
   position: absolute;
   z-index: 4;
-  top: clamp(30px, 5vh, 56px);
-  left: clamp(24px, 4vw, 58px);
-  max-width: 430px;
-  animation: rise-in 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  /* Clear of the notch on a real phone; the frame is already 9:16, so this
+   * only ever bites there. */
+  top: calc(clamp(14px, 3.4cqh, 46px) + var(--safe-top));
+  left: calc(clamp(16px, 5.4cqw, 52px) + var(--safe-left));
+  max-width: min(78cqw, 430px);
+  animation: rise-in 900ms var(--ease-out) both;
 }
 
 .stage-kicker {
-  margin: 0 0 18px;
+  margin: 0 0 clamp(6px, 1.6cqh, 16px);
   color: var(--faint);
-  font-size: 10px;
-  letter-spacing: 0.28em;
+  font-size: clamp(8px, 2.3cqw, 10px);
+  letter-spacing: 0.3em;
 }
 
 .stage-identity h1 {
   margin: 0;
   font-family: var(--serif);
-  font-size: clamp(32px, 4.2vw, 58px);
+  font-size: clamp(25px, 8.6cqw, 52px);
   font-weight: 500;
-  letter-spacing: 0.07em;
-  line-height: 1.08;
-  text-shadow: 0 8px 34px rgba(0, 0, 0, 0.35);
+  letter-spacing: 0.09em;
+  line-height: 1.06;
+  text-shadow: 0 8px 34px rgba(0, 0, 0, 0.45);
 }
 
 .stage-tagline {
-  margin: 12px 0 20px;
+  margin: clamp(6px, 1.4cqh, 12px) 0 0;
   color: var(--muted);
-  font-size: 13px;
-  letter-spacing: 0.05em;
+  font-size: clamp(10.5px, 2.9cqw, 13px);
+  letter-spacing: 0.06em;
+  text-shadow: 0 2px 14px rgba(3, 8, 14, 0.8);
+}
+
+.stage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: clamp(8px, 2.4cqw, 14px);
+  margin-top: clamp(10px, 2.2cqh, 20px);
 }
 
 .emotion-chip {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  gap: 8px;
+  padding: clamp(5px, 1.2cqh, 8px) clamp(9px, 2.6cqw, 13px);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(7, 13, 22, 0.42);
   color: var(--muted);
-  font-size: 11px;
+  font-size: clamp(9.5px, 2.5cqw, 11px);
   letter-spacing: 0.08em;
+  backdrop-filter: blur(10px);
+  transition: color 300ms ease, border-color 300ms ease;
 }
 
 .emotion-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   color: var(--accent);
   background: currentColor;
   box-shadow: 0 0 14px currentColor;
-  transition: color 240ms ease;
+  transition: color 480ms ease;
 }
 
 .emotion-happy .emotion-dot { color: #d9bc8f; }
@@ -209,14 +279,50 @@ select:focus-visible {
 .emotion-question .emotion-dot { color: #8fb7d9; }
 .emotion-curious .emotion-dot { color: #a9c3b1; }
 
+/* Top-right corner: the single always-on control. */
+.stage-settings {
+  position: absolute;
+  z-index: 5;
+  top: calc(clamp(14px, 3.4cqh, 46px) + var(--safe-top));
+  right: calc(clamp(12px, 4.4cqw, 44px) + var(--safe-right));
+  display: grid;
+  place-items: center;
+  width: clamp(34px, 9cqw, 38px);
+  height: clamp(34px, 9cqw, 38px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: rgba(7, 13, 22, 0.5);
+  color: var(--muted);
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: color 220ms ease, border-color 220ms ease, background 220ms ease, transform 220ms var(--ease-out);
+}
+
+.stage-settings:hover {
+  border-color: rgba(197, 169, 125, 0.36);
+  background: rgba(197, 169, 125, 0.08);
+  color: var(--text);
+}
+
+.stage-settings:active {
+  transform: scale(0.94);
+}
+
 .relationship-chip {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 7px;
+  padding: clamp(5px, 1.2cqh, 8px) clamp(9px, 2.6cqw, 13px);
+  border: 1px solid rgba(197, 169, 125, 0.2);
+  border-radius: 999px;
+  background: rgba(9, 17, 29, 0.62);
+  text-shadow: 0 1px 8px rgba(3, 8, 14, 0.8);
   color: var(--faint);
-  font-size: 10px;
-  letter-spacing: 0.04em;
+  font-size: clamp(9.5px, 2.5cqw, 11px);
+  letter-spacing: 0.06em;
+  backdrop-filter: blur(10px);
+  animation: fade-in 700ms 260ms ease both;
 }
 
 .stage-character {
@@ -226,8 +332,9 @@ select:focus-visible {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  /* Leave room for the floating chat dock so her feet are not behind it. */
-  padding: 7vh 3vw clamp(150px, 24dvh, 260px);
+  /* Leave room for the floating chat dock so her feet are not behind it —
+   * in phone-screen units, so the framing does not shift with the window. */
+  padding: 16cqh 2cqw 26cqh;
   pointer-events: none;
 }
 
@@ -286,14 +393,14 @@ select:focus-visible {
 }
 
 .character-image {
-  max-width: min(76vw, 820px);
-  max-height: min(72dvh, 100%);
+  max-width: min(94cqw, 820px);
+  max-height: 100%;
   object-fit: contain;
   transform-origin: 50% 100%;
   filter: drop-shadow(0 34px 54px rgba(0, 0, 0, 0.58));
   animation:
-    character-in 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both,
-    breathe 8s ease-in-out 900ms infinite;
+    character-in 1100ms var(--ease-out) backwards,
+    breathe 8s ease-in-out 1100ms infinite;
   transition: filter 400ms ease;
 }
 
@@ -311,13 +418,13 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  width: min(440px, 74%);
+  width: min(440px, 82%);
   min-height: 440px;
-  margin-bottom: 8vh;
+  margin-bottom: 8cqh;
   color: var(--muted);
   text-align: center;
   pointer-events: auto;
-  animation: rise-in 800ms 120ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: rise-in 900ms 120ms var(--ease-out) both;
 }
 
 .placeholder-orbit {
@@ -328,13 +435,13 @@ select:focus-visible {
 }
 
 .orbit-one {
-  width: min(330px, 74vw);
+  width: min(330px, 82cqw);
   aspect-ratio: 1;
   transform: rotate(-18deg) scaleY(0.52);
 }
 
 .orbit-two {
-  width: min(430px, 88vw);
+  width: min(430px, 96cqw);
   aspect-ratio: 1;
   transform: rotate(24deg) scaleY(0.38);
   border-color: rgba(197, 169, 125, 0.14);
@@ -411,25 +518,38 @@ select:focus-visible {
   margin-top: 10px;
 }
 
+/*
+ * The bottom strip under the composer: presence on the left, the model picker
+ * and 更换立绘 on the right. It sits outside the chat dock so the log never
+ * has to fight it for space.
+ */
 .stage-footer {
   position: absolute;
-  z-index: 5;
-  right: clamp(24px, 4vw, 58px);
-  /* Above the floating chat dock, which now occupies the bottom of the stage. */
-  bottom: clamp(120px, 18dvh, 190px);
-  left: clamp(24px, 4vw, 58px);
+  z-index: 7;
+  right: calc(clamp(14px, 4.6cqw, 40px) + var(--safe-right));
+  left: calc(clamp(14px, 4.6cqw, 40px) + var(--safe-left));
+  bottom: calc(clamp(7px, 1.3cqh, 12px) + var(--safe-bottom));
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   color: var(--faint);
   font-size: 11px;
+  white-space: nowrap;
   pointer-events: none;
 }
 
 .stage-footer-actions {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: clamp(8px, 3cqw, 16px);
+  pointer-events: auto;
+}
+
+/* The footer is translucent chrome floating over the character; make sure
+ * taps on it never fall through to the canvas. */
+.stage-footer .text-button,
+.model-picker select {
   pointer-events: auto;
 }
 
@@ -535,7 +655,12 @@ select:focus-visible {
   left: 0;
   display: flex;
   justify-content: center;
-  padding: 0 clamp(16px, 3vw, 48px) clamp(14px, 2vh, 26px);
+  /* The bottom gap is where the presence strip and 更换立绘 live; the extra
+   * safe-area inset keeps the composer off the home bar. */
+  padding:
+    0 calc(clamp(14px, 4.6cqw, 40px) + var(--safe-right))
+    calc(clamp(30px, 5.2cqh, 42px) + var(--safe-bottom))
+    calc(clamp(14px, 4.6cqw, 40px) + var(--safe-left));
   pointer-events: none;
 }
 
@@ -549,9 +674,12 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   width: min(760px, 100%);
-  max-height: min(72dvh, 680px);
+  /* On a 9:16 screen the composer alone takes ~14%, so the log can own most of
+   * what is left without ever reaching her face. */
+  max-height: min(64cqh, 680px);
   min-height: 0;
   pointer-events: auto;
+  animation: dock-in 1000ms 180ms var(--ease-out) backwards;
 }
 
 /* A soft fade under the log keeps text legible without a solid panel. It sits
@@ -570,7 +698,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 4px 10px;
+  padding: 0 2px 8px;
   border-bottom: none;
 }
 
@@ -582,8 +710,8 @@ select:focus-visible {
 
 .chat-name {
   font-family: var(--serif);
-  font-size: 15px;
-  letter-spacing: 0.08em;
+  font-size: clamp(13px, 3.7cqw, 15px);
+  letter-spacing: 0.1em;
   text-shadow: 0 2px 12px rgba(3, 8, 14, 0.8);
 }
 
@@ -592,7 +720,7 @@ select:focus-visible {
   align-items: center;
   gap: 7px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: clamp(9.5px, 2.6cqw, 10px);
   text-shadow: 0 2px 10px rgba(3, 8, 14, 0.8);
 }
 
@@ -613,8 +741,8 @@ select:focus-visible {
 .icon-button {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: clamp(34px, 9cqw, 38px);
+  height: clamp(34px, 9cqw, 38px);
   padding: 0;
   border: 1px solid transparent;
   border-radius: 50%;
@@ -672,12 +800,14 @@ select:focus-visible {
 }
 
 .chat-scroll {
-  flex: 1;
+  /* Short histories sit just above the composer instead of floating in the
+   * middle of an empty dock. */
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   /* Like a phone chat: history goes back indefinitely, newest at the bottom. */
-  padding: 14px 4px 10px;
+  padding: 14px 4px 8px;
   scroll-behavior: smooth;
   scrollbar-width: thin;
   scrollbar-color: rgba(178, 201, 226, 0.18) transparent;
@@ -688,20 +818,20 @@ select:focus-visible {
 .message {
   display: flex;
   flex-direction: column;
-  margin-bottom: 10px;
-  animation: message-in 300ms ease both;
+  margin-bottom: 9px;
+  animation: message-in 460ms var(--ease-out) backwards;
 }
 
 /* Bubbles, transparent: the character reads through them. */
 .message-text {
-  max-width: min(80%, 560px);
-  padding: 10px 15px;
-  border-radius: 16px 16px 16px 5px;
+  max-width: min(84%, 560px);
+  padding: clamp(8px, 1.9cqh, 11px) clamp(12px, 3.4cqw, 16px);
+  border-radius: 17px 17px 17px 6px;
   background: rgba(8, 15, 26, 0.5);
   color: #eaf1f8;
   font-family: var(--serif);
-  font-size: 15.5px;
-  line-height: 1.82;
+  font-size: clamp(13.5px, 3.7cqw, 15.5px);
+  line-height: 1.78;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   backdrop-filter: blur(10px) saturate(120%);
@@ -710,6 +840,16 @@ select:focus-visible {
    * character image while the inside remains see-through. */
   border: 1px solid rgba(178, 201, 226, 0.2);
   text-shadow: 0 1px 8px rgba(3, 8, 14, 0.75);
+}
+
+/* A new reply blooms into place rather than popping in. The wrapper must not
+ * fade on its own or the two opacity ramps stack into a double fade. */
+.message.assistant {
+  animation: none;
+}
+
+.message.assistant .message-text {
+  animation: bubble-glow 900ms var(--ease-out) backwards;
 }
 
 .message-text.is-empty {
@@ -721,12 +861,13 @@ select:focus-visible {
 }
 
 .message.user .message-text {
-  border-radius: 16px 16px 5px 16px;
+  border-radius: 17px 17px 6px 17px;
   background: rgba(112, 151, 188, 0.22);
   color: #dbe8f5;
   font-family: var(--sans);
-  font-size: 13.5px;
+  font-size: clamp(12.5px, 3.4cqw, 13.5px);
   line-height: 1.7;
+  animation: none;
 }
 
 .message-status {
@@ -805,34 +946,42 @@ select:focus-visible {
 }
 
 .suggestions {
-  margin-top: 38px;
-  padding-top: 20px;
+  margin-top: clamp(20px, 5cqh, 38px);
+  padding-top: 14px;
   border-top: 1px solid var(--line);
+  animation: rise-in 700ms 400ms var(--ease-out) both;
 }
 
 .suggestions p {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: clamp(10px, 2.7cqw, 11px);
 }
 
+/* Chips, not list rows: on a phone screen a stack of underlined rows reads as
+ * a menu, which is the opposite of the mood. */
 .suggestion {
-  display: block;
-  width: 100%;
-  padding: 12px 0;
-  border: none;
-  border-bottom: 1px solid rgba(178, 201, 226, 0.07);
-  background: none;
+  display: inline-block;
+  width: auto;
+  margin: 0 6px 6px 0;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(8, 15, 26, 0.42);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: clamp(11px, 3cqw, 12.5px);
   text-align: left;
   cursor: pointer;
-  transition: color 180ms ease, padding-left 180ms ease;
+  backdrop-filter: blur(8px);
+  transition: color 220ms ease, border-color 220ms ease, background 220ms ease, transform 220ms var(--ease-out);
 }
 
-.suggestion:hover {
-  padding-left: 6px;
+.suggestion:hover,
+.suggestion:active {
+  border-color: rgba(197, 169, 125, 0.34);
+  background: rgba(197, 169, 125, 0.09);
   color: var(--text);
+  transform: translateY(-1px);
 }
 
 .tool-status {
@@ -853,10 +1002,10 @@ select:focus-visible {
  * read, and only as wide as its own text. */
 .scroll-to-latest {
   position: absolute;
-  right: 10px;
-  /* Clear of the composer (≈72px) and its note (≈20px), so it floats over the
-   * last line of history instead of on top of the input. */
-  bottom: 108px;
+  right: 6px;
+  /* Its distance from the bottom is set from the live composer height by
+   * ChatPanel, so a grown input never hides it. */
+  bottom: calc(var(--composer-offset, 96px) + 8px);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -880,34 +1029,38 @@ select:focus-visible {
 }
 
 .composer {
-  padding: 10px 10px 8px 15px;
+  padding: clamp(6px, 1.5cqh, 10px) 7px clamp(5px, 1.2cqh, 8px) clamp(12px, 3.4cqw, 16px);
   border: 1px solid var(--line-strong);
-  border-radius: 16px;
+  border-radius: 18px;
   background: rgba(8, 15, 26, 0.62);
   backdrop-filter: blur(10px);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
-  transition: border-color 180ms ease, box-shadow 180ms ease;
+  transition: border-color 260ms ease, box-shadow 260ms ease, background 260ms ease;
 }
 
 .composer:focus-within {
-  border-color: rgba(197, 169, 125, 0.48);
-  box-shadow: 0 0 0 3px rgba(197, 169, 125, 0.065);
+  border-color: rgba(197, 169, 125, 0.5);
+  background: rgba(9, 17, 29, 0.76);
+  box-shadow:
+    0 0 0 3px rgba(197, 169, 125, 0.07),
+    0 14px 40px rgba(0, 0, 0, 0.4);
 }
 
 .composer.is-streaming {
-  border-color: rgba(225, 155, 155, 0.18);
+  border-color: rgba(225, 155, 155, 0.22);
 }
 
 .composer textarea {
   display: block;
   width: 100%;
   max-height: 160px;
-  padding: 2px 0 8px;
+  padding: 1px 0 6px;
   border: none;
   outline: none;
   background: transparent;
   color: var(--text);
-  font-size: 13.5px;
+  /* Anything under 16px makes iOS zoom the page when the field gets focus. */
+  font-size: clamp(16px, 3.6cqw, 18px);
   line-height: 1.7;
   resize: none;
 }
@@ -934,8 +1087,8 @@ select:focus-visible {
 .tool-button {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: clamp(30px, 8.4cqw, 34px);
+  height: clamp(30px, 8.4cqw, 34px);
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -961,8 +1114,8 @@ select:focus-visible {
 .send-button {
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: clamp(36px, 9.6cqw, 42px);
+  height: clamp(36px, 9.6cqw, 42px);
   padding: 0;
   border: 1px solid var(--accent);
   border-radius: 50%;
@@ -992,19 +1145,20 @@ select:focus-visible {
   justify-content: space-between;
   gap: 12px;
   padding: 0 4px;
-  margin-top: 8px;
+  margin-top: 5px;
   color: var(--faint);
-  font-size: 9.5px;
+  font-size: clamp(9px, 2.4cqw, 9.5px);
 }
 
 /* Settings drawer */
 
 .drawer-layer {
-  position: fixed;
+  position: absolute;
   z-index: 100;
   inset: 0;
   display: flex;
   justify-content: flex-end;
+  overflow: hidden;
 }
 
 .drawer-backdrop {
@@ -1015,19 +1169,19 @@ select:focus-visible {
   background: rgba(2, 6, 12, 0.64);
   cursor: pointer;
   backdrop-filter: blur(4px);
-  animation: fade-in 200ms ease both;
+  animation: fade-in 320ms ease both;
 }
 
 .settings-drawer {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(560px, 100vw);
-  height: 100dvh;
+  width: min(560px, 100%);
+  height: 100%;
   border-left: 1px solid var(--line-strong);
   background: #0a131f;
   box-shadow: -30px 0 80px rgba(0, 0, 0, 0.46);
-  animation: slide-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: slide-in 380ms var(--ease-out) both;
 }
 
 .settings-header {
@@ -1109,6 +1263,59 @@ select:focus-visible {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.7;
+}
+
+.settings-section-head.is-spaced {
+  margin-top: 12px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+
+/* Live2D model cards in 设置 → 立绘. The stage footer has the same switch, but
+ * it is out of reach on a phone. */
+.model-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.018);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 220ms ease, background 220ms ease, color 220ms ease, transform 220ms var(--ease-out);
+}
+
+.model-card:hover {
+  border-color: rgba(197, 169, 125, 0.3);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+
+.model-card.is-active {
+  border-color: rgba(197, 169, 125, 0.5);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.model-card-name {
+  font-family: var(--serif);
+  font-size: 14px;
+  letter-spacing: 0.03em;
+}
+
+.model-card-id {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
 }
 
 .status-card {
@@ -1845,7 +2052,7 @@ select:focus-visible {
 }
 
 @keyframes character-in {
-  from { opacity: 0; transform: translateY(18px) scale(1.012); }
+  from { opacity: 0; transform: translateY(26px) scale(1.03); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
@@ -1855,7 +2062,29 @@ select:focus-visible {
 }
 
 @keyframes message-in {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* A reply arrives with a single soft breath of rim light rather than a hard
+ * appearance — the closest a bubble gets to "she just said that". */
+@keyframes bubble-glow {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+    border-color: rgba(197, 169, 125, 0.55);
+    box-shadow: 0 0 0 0 rgba(197, 169, 125, 0.22), 0 6px 22px rgba(0, 0, 0, 0.18);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    border-color: rgba(178, 201, 226, 0.2);
+    box-shadow: 0 0 0 9px rgba(197, 169, 125, 0), 0 6px 22px rgba(0, 0, 0, 0.18);
+  }
+}
+
+@keyframes dock-in {
+  from { opacity: 0; transform: translateY(26px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -1893,132 +2122,93 @@ select:focus-visible {
   to { transform: rotate(360deg); }
 }
 
-/* Responsive */
+/* Responsive
+ *
+ * All of this is measured against the phone screen itself, not the browser
+ * window: the frame is always 9:16, so a desktop window and a phone report the
+ * same container size for the same layout.
+ *
+ * 420px is the "narrow phone" line (iPhone SE / small Android). The rest of
+ * the variation is already handled by the cqw/cqh clamps in the base rules.
+ */
 
-@media (max-width: 980px) {
-  .stage {
-    min-height: 100dvh;
-    height: 100dvh;
+/* Below the frame: a little breathing room so the card does not look glued to
+ * the window edges on a phone held in landscape. */
+@media (max-height: 640px) and (min-aspect-ratio: 1/1) {
+  :root {
+    --screen-w: min(calc(100vw - 24px), calc((100dvh - 24px) * 9 / 16));
   }
 
-  .stage-identity {
-    top: 20px;
-    left: 22px;
-    text-shadow: 0 2px 14px rgba(3, 8, 14, 0.75);
-  }
-
-  .stage-kicker {
-    margin-bottom: 8px;
-    font-size: 8.5px;
-  }
-
-  .stage-identity h1 {
-    font-size: clamp(24px, 6vw, 34px);
-  }
-
-  .stage-tagline {
-    display: none;
-  }
-
-  .emotion-chip {
-    padding-top: 8px;
-    font-size: 10px;
-  }
-
-  .stage-character {
-    padding: 4vh 4vw clamp(170px, 38dvh, 320px);
-  }
-
-  .character-image {
-    max-width: 88vw;
-    max-height: 60dvh;
-  }
-
-  .stage-placeholder {
-    min-height: 250px;
-    margin-bottom: 1vh;
-    transform: scale(0.7);
-  }
-
-  .stage-footer {
-    display: none;
-  }
-
-  .chat-panel {
-    padding: 0 12px 10px;
-  }
-
-  .chat-dock {
-    max-height: min(66dvh, 620px);
-  }
-
-  .chat-header {
-    padding: 0 2px 8px;
-  }
-
-  .chat-name {
-    font-size: 14px;
-  }
-
-  .chat-scroll {
-    padding: 12px 2px 8px;
-  }
-
-  .composer-wrap {
-    padding: 6px 0 0;
-  }
-
-  .message {
-    margin-bottom: 10px;
-  }
-
-  .message-text {
-    max-width: 86%;
-    font-size: 15px;
-    line-height: 1.78;
-  }
-
-  .inline-banner {
-    margin: 10px 12px 0;
-    pointer-events: auto;
-  }
-
-  .settings-drawer {
-    width: 100%;
-  }
-
-  .asset-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .app-shell {
+    height: calc(100dvh - 24px);
+    border-radius: 22px;
   }
 }
 
-@media (max-width: 560px) {
+/* A phone, not a desktop: the keyboard shortcut hint is meaningless without a
+ * physical keyboard, and it is the one line that makes the dock overflow on a
+ * small screen. */
+@container screen (max-width: 520px) {
+  .composer-note {
+    display: none;
+  }
+}
+
+/* Landscape on a phone, or a very narrow window: the footer cannot hold
+ * presence + picker + button side by side, so the picker is what stays. */
+@container screen (max-width: 320px) {
+  .presence,
+  .stage-footer .text-button {
+    display: none;
+  }
+
+  .stage-footer {
+    justify-content: flex-end;
+  }
+}
+
+/* Short screens: the title block gives up its second line so the log is not
+ * pushed off the bottom. */
+@container screen (max-height: 480px) {
+  .stage-tagline,
+  .relationship-chip {
+    display: none;
+  }
+
+  .stage-chips {
+    margin-top: 8px;
+  }
+
+  .chat-dock {
+    max-height: 72cqh;
+  }
+}
+
+@container screen (max-width: 420px) {
+  .stage-identity {
+    left: 14px;
+  }
+
   .stage-character {
-    padding: 2vh 4vw clamp(180px, 42dvh, 340px);
+    padding: 18cqh 2cqw 28cqh;
   }
 
-  .character-image {
-    max-height: 54dvh;
+  /* The picker is the widest thing in the footer; on a small screen the label
+   * goes and the button stays. */
+  .model-picker > span {
+    display: none;
   }
 
-  .stage-placeholder {
-    transform: scale(0.58);
-  }
-
-  .chat-scroll {
-    padding: 10px 0 6px;
+  .chat-dock {
+    max-height: min(66cqh, 680px);
   }
 
   .message-text {
-    max-width: 92%;
+    max-width: 88%;
   }
 
   .message.user .message-text {
-    max-width: 92%;
-  }
-
-  .composer-note span:last-child {
-    display: none;
+    max-width: 88%;
   }
 
   .settings-header,
@@ -2042,6 +2232,17 @@ select:focus-visible {
 
   .field-row {
     grid-template-columns: 1fr;
+  }
+
+  .asset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Tall screens (most phones): let the log breathe a little more. */
+@container screen (min-height: 740px) {
+  .chat-dock {
+    max-height: min(62cqh, 760px);
   }
 }
 

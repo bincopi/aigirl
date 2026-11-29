@@ -1,24 +1,18 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import {
   ArrowDown,
   LoaderCircle,
   Mic,
   Send,
-  Settings,
   Square as StopSquare,
   Volume2,
   VolumeX,
 } from 'lucide-react'
 
-import { MAI_CHARACTER } from '@aigirl/shared'
-
 import { useChatStore } from '../store/useChatStore'
 import { useHealthStore } from '../store/useHealthStore'
 import { useSettingsStore } from '../store/useSettingsStore'
-
-interface ChatPanelProps {
-  onOpenSettings: () => void
-}
 
 const suggestions = [
   '今天有点累，陪我坐一会儿。',
@@ -34,10 +28,16 @@ const suggestions = [
  */
 const NEAR_BOTTOM_PX = 72
 
-export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
+/**
+ * The transcript, docked to the bottom of the screen.
+ *
+ * There is no header any more: her name, mood and presence live on the stage
+ * behind the log, and settings sit in the top corner. The dock is only the
+ * conversation plus the box you type in.
+ */
+export function ChatPanel() {
   const messages = useChatStore(state => state.messages)
   const streaming = useChatStore(state => state.streaming)
-  const speaking = useChatStore(state => state.speaking)
   const toolStatus = useChatStore(state => state.toolStatus)
   const error = useChatStore(state => state.error)
   const context = useChatStore(state => state.context)
@@ -55,7 +55,11 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
   const setAutoSpeak = useSettingsStore(state => state.setAutoSpeak)
   const [draft, setDraft] = useState('')
   const [pinnedToBottom, setPinnedToBottom] = useState(true)
+  /* Height of everything below the log, so the "最新" chip can float just above
+   * the composer even after the input grows. */
+  const [composerOffset, setComposerOffset] = useState(96)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const composerWrapRef = useRef<HTMLElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
@@ -96,6 +100,19 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
     textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`
   }, [draft])
 
+  // The composer is the only thing between the log and the bottom edge, and it
+  // changes height as the input wraps — measure instead of guessing.
+  useEffect(() => {
+    const wrap = composerWrapRef.current
+    if (!wrap)
+      return
+    const measure = () => setComposerOffset(wrap.offsetHeight)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(wrap)
+    return () => observer.disconnect()
+  }, [])
+
   const configured = health?.capabilities.chat !== false
   const lastMessage = messages.at(-1)
   const canSend = draft.trim().length > 0 && !streaming && configured
@@ -122,18 +139,6 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
   return (
     <section className="chat-panel" aria-label="和麻衣聊天">
       <div className="chat-dock">
-      <header className="chat-header">
-        <div>
-          <div className="chat-name">{MAI_CHARACTER.name}</div>
-          <div className="chat-status">
-            <span className={`status-dot ${streaming || speaking ? 'is-active' : ''}`} />
-            {streaming ? '正在回复' : speaking ? '正在说话' : '在线'}
-          </div>
-        </div>
-        <button type="button" className="icon-button" onClick={onOpenSettings} aria-label="打开设置">
-          <Settings size={18} />
-        </button>
-      </header>
 
       {healthError && (
         <div className="inline-banner is-error">
@@ -256,6 +261,7 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
         <button
           type="button"
           className="scroll-to-latest"
+          style={{ '--composer-offset': `${composerOffset}px` } as CSSProperties}
           onClick={() => scrollToBottom('smooth')}
           aria-label="回到最新消息"
         >
@@ -264,7 +270,7 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
         </button>
       )}
 
-      <footer className="composer-wrap">
+      <footer className="composer-wrap" ref={composerWrapRef}>
         <div className={`composer ${streaming ? 'is-streaming' : ''}`}>
           <textarea
             ref={textareaRef}

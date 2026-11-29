@@ -32,7 +32,10 @@ export function App() {
   return (
     <div className="app-shell">
       <CharacterStage onOpenSettings={() => setSettingsOpen(true)} />
-      <ChatPanel onOpenSettings={() => setSettingsOpen(true)} />
+      <ChatPanel />
+      {/* Inside the shell, not a fixed overlay: the settings drawer belongs to
+       * the phone screen, and on a wide window it must not slide out over the
+       * desk next to the card. */}
       <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   )

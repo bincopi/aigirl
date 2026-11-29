@@ -1,8 +1,17 @@
+import { useEffect, useState } from 'react'
+
 import { ImagePlus, Trash2, Upload } from 'lucide-react'
 
 import { EMOTION_LABELS, EMOTIONS } from '@aigirl/shared'
 
 import { useAssetStore } from '../../store/useAssetStore'
+import { useSettingsStore } from '../../store/useSettingsStore'
+import {
+  LIVE2D_MODELS,
+  detectAvailableModels,
+  findLive2DModel,
+} from '../../lib/live2d-models'
+import type { Live2DModelOption } from '../../lib/live2d-models'
 
 export function ArtSettings() {
   const assets = useAssetStore(state => state.assets)
@@ -13,9 +22,47 @@ export function ArtSettings() {
   const clear = useAssetStore(state => state.clear)
   const hasAny = Object.keys(assets).length > 0
 
+  const live2dModelId = useSettingsStore(state => state.live2dModel)
+  const setLive2dModel = useSettingsStore(state => state.setLive2dModel)
+  const live2dModel = findLive2DModel(live2dModelId)
+  const [modelOptions, setModelOptions] = useState<readonly Live2DModelOption[]>(LIVE2D_MODELS)
+
+  // Only list model folders that are actually on disk; the extra ones are
+  // git-ignored, so a fresh clone should not offer entries that would 404.
+  useEffect(() => {
+    let cancelled = false
+    void detectAvailableModels().then((models) => {
+      if (!cancelled)
+        setModelOptions(models)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   return (
     <section className="settings-section">
       <div className="settings-section-head">
+        <h3>Live2D 模型</h3>
+        <p>切换后舞台会重新加载模型。手机上这里是切换入口，舞台角落的选择器空间有限。</p>
+      </div>
+
+      <div className="model-cards">
+        {modelOptions.map(model => (
+          <button
+            key={model.id}
+            type="button"
+            className={`model-card ${model.id === live2dModel.id ? 'is-active' : ''}`}
+            onClick={() => setLive2dModel(model.id)}
+            aria-pressed={model.id === live2dModel.id}
+          >
+            <span className="model-card-name">{model.label}</span>
+            <span className="model-card-id">{model.id}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="settings-section-head is-spaced">
         <h3>立绘</h3>
         <p>九张同尺寸图片按情绪命名。至少放一张 `neutral`，其他缺失时会自动回落到它。</p>
       </div>

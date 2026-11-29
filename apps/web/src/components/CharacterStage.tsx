@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { ImagePlus } from 'lucide-react'
+import { ImagePlus, Settings } from 'lucide-react'
 
 import { EMOTION_LABELS, MAI_CHARACTER } from '@aigirl/shared'
 
@@ -57,21 +57,35 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
         <p className="stage-kicker">深夜 · 只属于你们</p>
         <h1>{MAI_CHARACTER.name}</h1>
         <p className="stage-tagline">{MAI_CHARACTER.tagline}</p>
-        <div className={`emotion-chip emotion-${emotion}`}>
-          <span className="emotion-dot" aria-hidden="true" />
-          {EMOTION_LABELS[emotion]}
-        </div>
-        {relationship && (
-          <div className="relationship-chip" title="关系会随有意义的互动缓慢变化">
-            <span>关系 · {relationship.stageLabel}</span>
+        <div className="stage-chips">
+          <div className={`emotion-chip emotion-${emotion}`}>
+            <span className="emotion-dot" aria-hidden="true" />
+            {EMOTION_LABELS[emotion]}
           </div>
-        )}
+          {relationship && (
+            <div className="relationship-chip" title="关系会随有意义的互动缓慢变化">
+              <span>关系 · {relationship.stageLabel}</span>
+            </div>
+          )}
+        </div>
       </header>
+
+      {/* The only always-visible control, in the corner the eye does not track
+       * during a conversation. The chat dock below is deliberately chrome-free. */}
+      <button
+        type="button"
+        className="stage-settings"
+        onClick={onOpenSettings}
+        aria-label="打开设置"
+      >
+        <Settings size={18} />
+      </button>
 
       <div className="stage-character">
         {live2dStatus !== 'failed' && (
           <Live2DStage
             modelUrl={live2dModel.url}
+            framing={live2dModel.framing}
             emotion={emotion}
             speaking={speaking}
             onReady={() => setLive2dStatus('ready')}

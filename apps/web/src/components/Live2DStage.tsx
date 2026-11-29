@@ -25,6 +25,8 @@ function loadPixiModule() {
 interface Live2DStageProps {
   /** Public path to the `.model3.json` entry; changing it reloads the model. */
   modelUrl: string
+  /** How this particular model is framed on the phone screen. */
+  framing: { zoom: number, offsetY: number }
   emotion: EmotionName
   speaking: boolean
   onReady?: () => void
@@ -99,7 +101,14 @@ const EMOTION_PARAMETER_IDS = Array.from(
   new Set(Object.values(EMOTION_PARAMETERS).flatMap(parameters => Object.keys(parameters))),
 )
 
-export function Live2DStage({ modelUrl, emotion, speaking, onReady, onError }: Live2DStageProps) {
+export function Live2DStage({
+  modelUrl,
+  framing,
+  emotion,
+  speaking,
+  onReady,
+  onError,
+}: Live2DStageProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const emotionRef = useRef(emotion)
   const speakingRef = useRef(speaking)
@@ -201,6 +210,7 @@ export function Live2DStage({ modelUrl, emotion, speaking, onReady, onError }: L
 
       const core = model.internalModel.coreModel as unknown as CubismCoreModel
       const availableParameters = new Set<string>()
+
       for (const id of [...EMOTION_PARAMETER_IDS, 'ParamMouthOpenY']) {
         try {
           if (core.getParameterIndex(id) >= 0)
@@ -225,11 +235,17 @@ export function Live2DStage({ modelUrl, emotion, speaking, onReady, onError }: L
         app.renderer.resize(width, height)
 
         const modelWidth = model.internalModel.width || model.width || 1
-        const modelHeight = model.internalModel.height || model.height || 1
-        const zoom = width < 560 ? 1.32 : width < 980 ? 1.25 : 1.15
-        const scale = Math.min((height * zoom) / modelHeight, (width * 0.92) / modelWidth)
+        /*
+         * The canvas spans the whole phone screen, but only a band of it is
+         * actually free: her name and mood sit at the top, the conversation at
+         * the bottom. Canvas proportions differ enormously between models — the
+         * Haru example is a tight bust (2400×4500) while 阮梅 is a full-body
+         * sheet with a wide transparent margin (6944×7016) — so each model
+         * carries its own framing instead of pretending one formula suits all.
+         */
+        const scale = (width * framing.zoom) / modelWidth
         model.scale.set(scale)
-        model.position.set(width * (width < 560 ? 0.56 : 0.5), modelHeight * scale)
+        model.position.set(width * 0.5, height * framing.offsetY)
       }
 
       beforeModelUpdate = () => {
@@ -295,7 +311,7 @@ export function Live2DStage({ modelUrl, emotion, speaking, onReady, onError }: L
         app = null
       }
     }
-  }, [modelUrl])
+  }, [framing, modelUrl])
 
   return <div className="live2d-stage" ref={containerRef} aria-hidden="true" />
 }
