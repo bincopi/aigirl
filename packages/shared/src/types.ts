@@ -6,7 +6,7 @@ export interface ChatMessage {
   content: string
   createdAt: number
   emotion?: EmotionName
-  replyStatus?: 'pending' | 'answered' | 'failed' | 'stopped' | undefined
+  replyStatus?: 'pending' | 'answered' | 'failed' | 'stopped' | 'asleep' | undefined
 }
 
 export interface ChatHistoryMessage {
@@ -81,6 +81,11 @@ export interface DoneStreamEvent {
    * memories from it.
    */
   truncated?: boolean
+  /**
+   * True when this was not a model turn at all but the fixed "she's asleep"
+   * notice. The UI uses it to render the reply differently and to skip TTS.
+   */
+  asleep?: boolean
 }
 
 export interface ErrorStreamEvent {

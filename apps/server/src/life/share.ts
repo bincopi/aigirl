@@ -1,6 +1,18 @@
 import type { QueuedShare } from './store'
 
-import { dateKey, relativeDayLabel } from './time'
+import { dateKey, formatClock, relativeDayLabel } from './time'
+
+/**
+ * The line the app answers with when he writes while she is asleep.
+ *
+ * Deliberately not a model turn and not her voice: pretending to be her half
+ * awake is worse than an honest "she's asleep, she'll see this in the morning".
+ */
+export function formatSleepReply(wakeAt: number | undefined): string {
+  if (!wakeAt)
+    return '（麻衣已经睡了。消息留着了，她醒来会看到。）'
+  return `（麻衣已经睡了，大概 ${formatClock(wakeAt)} 醒。消息留着了，她起来会看到。）`
+}
 
 /**
  * Compose the "things she could bring up" block for the prompt.

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 import type {
+  LifeBlockKind,
   LifeEvent,
   LifeMood,
   LifeScheduleBlock,
@@ -15,6 +16,7 @@ import { generateDayPlan } from './planner'
 import { LifeStore } from './store'
 import {
   addDays,
+  atTime,
   dateKey,
   dateKeyToTimestamp,
   endOfDay,
@@ -57,6 +59,19 @@ const MOOD_LABELS: Record<LifeMood, string> = {
 function clamp(value: number): number {
   return Math.min(100, Math.max(0, Math.round(value)))
 }
+
+/**
+ * Where her state settles when nothing unusual is going on.
+ *
+ * The daily rhythm drains and refills; these are the levels it drains and
+ * refills around. Without a pull toward them the numbers only ever ratchet in
+ * one direction, ending at 0 energy or 100 stress within a week.
+ */
+const BASELINE_MOOD = 62
+const BASELINE_SOCIAL = 58
+const BASELINE_STRESS = 34
+const BASELINE_ENERGY = 68
+const BASELINE_FOCUS = 65
 
 function energyLabel(value: number): string {
   if (value >= 70)
@@ -107,10 +122,9 @@ function applyEvent(state: LifeState, event: LifeEvent, now: number): void {
     state.moodScore += 3
     state.stress -= 3
   }
-  else {
-    state.energy += 4
-    state.stress -= 3
-  }
+  // routine / meal / rest / free events carry no state change of their own:
+  // the block recovery below already accounts for them, and counting both would
+  // pay her twice for the same hour.
 
   state.moodScore = clamp(state.moodScore)
   state.energy = clamp(state.energy)
@@ -119,6 +133,51 @@ function applyEvent(state: LifeState, event: LifeEvent, now: number): void {
   state.socialBattery = clamp(state.socialBattery)
   state.mood = deriveMood(state)
   state.updatedAt = now
+}
+
+/**
+ * Recovery that comes from simply living through a block.
+ *
+ * This is the counterweight to work draining her. Before it existed the only
+ * recovery ran on days with zero events, which never happened on a weekday
+ * (two work events are always scheduled), so energy fell to 0 and stress stuck
+ * at 100 after a week. Sleep never produces an event, so it has to be handled
+ * at the block level.
+ */
+function recoverFromBlock(state: LifeState, kind: LifeBlockKind): void {
+  if (kind === 'sleep') {
+    state.energy += 8
+    state.focus += 3
+    // Overnight is where everything drifts back toward its baseline. Each field
+    // is otherwise monotonic — work only drains focus, the weekend only refills
+    // it — so without this pull one direction eventually pins at 0 or 100.
+    state.stress += Math.round((BASELINE_STRESS - state.stress) * 0.3)
+    state.moodScore += Math.round((BASELINE_MOOD - state.moodScore) * 0.3)
+    state.socialBattery += Math.round((BASELINE_SOCIAL - state.socialBattery) * 0.2)
+    state.energy += Math.round((BASELINE_ENERGY - state.energy) * 0.25)
+    state.focus += Math.round((BASELINE_FOCUS - state.focus) * 0.25)
+  }
+  else if (kind === 'routine') {
+    state.stress -= 2
+  }
+  else if (kind === 'meal') {
+    state.energy += 1
+    state.stress -= 1
+  }
+  else if (kind === 'rest') {
+    state.energy += 4
+    state.stress -= 4
+    state.focus += 2
+  }
+  else {
+    return
+  }
+
+  state.moodScore = clamp(state.moodScore)
+  state.energy = clamp(state.energy)
+  state.stress = clamp(state.stress)
+  state.focus = clamp(state.focus)
+  state.socialBattery = clamp(state.socialBattery)
 }
 
 function buildContext(input: {
@@ -231,6 +290,7 @@ export class LifeEngine {
       this.withTransaction(() => {
         this.ensureDay(date, nowMs, clock.seedVersion)
         this.resolveDue(date, cutoff, nowMs)
+        this.recoverDueBlocks(date, cutoff, nowMs)
         // Any event resolved after the user last looked at the app is something
         // she can bring up herself on the next visit.
         this.queueShareableEvents(previous, cutoff, cutoff - previous)
@@ -272,7 +332,10 @@ export class LifeEngine {
     const upcoming = plan.filter(block => block.startAt > nowMs).slice(0, 2)
     const recentEvents = events
       .filter(event => event.status === 'resolved' && event.endAt <= nowMs && event.importance >= 0.3)
-      .sort((left, right) => right.endAt - left.endAt)
+      // Work and social matter more to recall than whether she ate noodles.
+      // Rank by importance first, then recency, so the two shown are not just
+      // the two most recent small things.
+      .sort((left, right) => right.importance - left.importance || right.endAt - left.endAt)
       .slice(0, 2)
     const threads = this.store.listActiveThreads()
     const pastDays = this.store.listRecentDaySummaries(date, 2)
@@ -317,6 +380,39 @@ export class LifeEngine {
       shares,
       ...(nextBlock ? { nextStartAt: nextBlock.startAt } : {}),
     }
+  }
+
+  /**
+   * Whether she is asleep right now, and when she is due to wake.
+   *
+   * Used to answer a very late message with a short "she's asleep" reply
+   * instead of a model call. The morning block is not part of the sleep window
+   * — waking up and getting ready is fine to be interrupted.
+   */
+  sleepWindow(now: Date): { asleep: boolean, wakeAt?: number } {
+    this.advanceTo(now)
+    const nowMs = now.getTime()
+    const date = dateKey(nowMs)
+    const day = this.store.readDay(date)
+    const plan = day?.blocks ?? []
+
+    const sleep = plan.find(block => block.kind === 'sleep')
+    if (sleep) {
+      // A sleeping block can start the previous evening (endAt next day) or,
+      // for the night in progress, still be today's 00:00 block.
+      if (sleep.startAt <= nowMs && nowMs < sleep.endAt)
+        return { asleep: true, wakeAt: sleep.endAt }
+      return { asleep: false }
+    }
+
+    // No plan yet for today: fall back to a plain clock window, so a first-ever
+    // message at 3am still gets a sensible answer.
+    const hour = Number(formatClock(nowMs).slice(0, 2))
+    if (hour >= 0 && hour < 7) {
+      const wakeAt = atTime(date, 7, 30)
+      return { asleep: true, ...(wakeAt > nowMs ? { wakeAt } : {}) }
+    }
+    return { asleep: false }
   }
 
   /**
@@ -417,6 +513,35 @@ export class LifeEngine {
     return due
   }
 
+  /**
+   * Apply the recovery each finished block owes her, once.
+   *
+   * Blocks are marked `done` as they are credited, so a second advance in the
+   * same hour does not recover twice. Events carry their own effects in
+   * applyEvent; this is only the living-through-it part.
+   */
+  private recoverDueBlocks(date: string, cutoff: number, now: number): void {
+    const day = this.store.readDay(date)
+    if (!day)
+      return
+    const pending = day.blocks.filter(block => block.status === 'planned' && block.endAt <= cutoff)
+    if (pending.length === 0)
+      return
+
+    const state = this.store.readState(now)
+    for (const block of pending)
+      recoverFromBlock(state, block.kind)
+    state.mood = deriveMood(state)
+    state.updatedAt = now
+    this.store.writeState(state)
+
+    const doneIds = new Set(pending.map(block => block.id))
+    this.store.updateDayBlocks(
+      date,
+      day.blocks.map(block => (doneIds.has(block.id) ? { ...block, status: 'done' as const } : block)),
+    )
+  }
+
   private finishDay(date: string, now: number): void {
     const day = this.store.readDay(date)
     if (!day || day.status === 'simulated')
@@ -428,16 +553,6 @@ export class LifeEngine {
       .filter(event => event.importance >= 0.3)
       .map(event => event.outcome || event.title)
       .join('；')
-
-    if (resolved.length === 0) {
-      const state = this.store.readState(now)
-      state.energy = clamp(state.energy + 4)
-      state.stress = clamp(state.stress - 3)
-      state.socialBattery = clamp(state.socialBattery + 2)
-      state.mood = deriveMood(state)
-      state.updatedAt = now
-      this.store.writeState(state)
-    }
 
     this.store.updateDaySummary(
       date,

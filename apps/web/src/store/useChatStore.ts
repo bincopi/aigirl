@@ -161,6 +161,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     let assistantContent = ''
     let finalError: string | null = null
     let truncated = false
+    let asleep = false
 
     const updateAssistant = (updater: (message: ChatMessage) => ChatMessage) => {
       set(state => ({
@@ -254,6 +255,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
               sawDone = true
               if (event.truncated)
                 truncated = true
+              if (event.asleep)
+                asleep = true
             }
             else if (event.type === 'error') {
               attemptError = event.message
@@ -302,7 +305,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       updateUserStatus('stopped')
     }
     else if (succeeded) {
-      updateUserStatus('answered')
+      updateUserStatus(asleep ? 'asleep' : 'answered')
       // Keep whatever the user saw, but make the cut-off visible.
       set({ error: truncated ? (finalError || '回复在传输中断开了，可以重新发送。') : null })
     }
@@ -326,7 +329,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       setTimeout(() => { void useRelationshipStore.getState().load() }, 1500)
       setTimeout(() => { void useMemoryStore.getState().load() }, 4500)
       setTimeout(() => { void useRelationshipStore.getState().load() }, 4500)
-      if (settings.autoSpeak) {
+      if (settings.autoSpeak && !asleep) {
         set({ speaking: true })
         void speakText(assistantContent, {
           voiceURI: settings.voiceURI,

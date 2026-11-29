@@ -293,6 +293,14 @@ export class LifeStore {
     `).run(summary, status, Date.now(), this.characterId, date)
   }
 
+  updateDayBlocks(date: string, blocks: LifeScheduleBlock[]): void {
+    this.db.prepare(`
+      UPDATE life_days
+      SET plan_json = ?, updated_at = ?
+      WHERE character_id = ? AND date = ?
+    `).run(JSON.stringify(blocks), Date.now(), this.characterId, date)
+  }
+
   insertEvent(event: LifeEvent, date: string, now: number): void {
     this.db.prepare(`
       INSERT OR IGNORE INTO life_events

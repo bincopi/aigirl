@@ -6,7 +6,7 @@ import { estimateRequestTokens, estimateTokens, getMessageKey, normalizeAssistan
 
 import { character } from '../character'
 import { env } from '../env'
-import { formatShareContext } from '../life/share'
+import { formatShareContext, formatSleepReply } from '../life/share'
 import { buildSystemPrompt, formatGapToNext, formatMessageTimestamp } from '../prompt'
 import { formatRelationshipShifts } from '../relationship/shifts'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
@@ -108,6 +108,44 @@ export function createChatRoute(
       limit: 8,
     })).map(item => item.memory)
     const now = new Date()
+
+    // She is asleep. Do not wake the model to role-play a sleeping person: the
+    // reply is a short fixed line, and the message is still stored so it is not
+    // lost when she gets up.
+    let sleepNotice: string | undefined
+    try {
+      const window = lifeEngine.sleepWindow(now)
+      if (window.asleep)
+        sleepNotice = formatSleepReply(window.wakeAt)
+    }
+    catch (error) {
+      console.warn('[life] Sleep check failed:', error)
+    }
+
+    if (sleepNotice) {
+      // Store it as a real assistant turn so the transcript stays complete and
+      // she can refer to it after waking. The reply is system-generated, so no
+      // memory extraction runs on it.
+      conversationStore.upsertMessage({
+        id: assistantMessageId,
+        conversationId,
+        role: 'assistant',
+        content: sleepNotice,
+        createdAt: now.getTime(),
+      })
+
+      c.header('Cache-Control', 'no-cache, no-transform')
+      c.header('X-Accel-Buffering', 'no')
+      return streamSSE(c, async (stream) => {
+        await stream.writeSSE({
+          data: JSON.stringify({ type: 'text', text: sleepNotice }),
+        })
+        await stream.writeSSE({
+          data: JSON.stringify({ type: 'done', asleep: true }),
+        })
+      })
+    }
+
     const relationship = relationshipStore.get(character.id)
     // Internal only: the model gets a sense of recent change, never the score.
     const relationshipHistory = formatRelationshipShifts({

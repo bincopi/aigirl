@@ -99,6 +99,45 @@ const PERSONAL_OUTCOMES = [
   '回家路上买了点吃的。',
 ] as const
 
+/**
+ * Everyday things that happen between the "real" events.
+ *
+ * Without these the life slice showed work twice a day and almost nothing else,
+ * so she read as if her whole life were auditions. These are ordinary, low
+ * importance and mostly domestic — the point is that she has a life outside
+ * work, not that something dramatic happened.
+ */
+const ROUTINE_OUTCOMES = [
+  '起得比闹钟早，磨蹭了一会儿才离开床。',
+  '早餐煎了蛋，厨房收拾得比平时干净。',
+  '洗澡时想通了昨天没想明白的一件事。',
+  '换了身衣服，顺手把晾着的衣服收了。',
+] as const
+
+const MEAL_OUTCOMES = [
+  '随便煮了点面。',
+  '中午吃的是昨晚剩下的。',
+  '一个人吃饭，顺便刷了会儿手机。',
+  '楼下那家店今天排队，她没等。',
+] as const
+
+const REST_OUTCOMES = [
+  '窝在沙发上没做什么，一抬头就过了两小时。',
+  '午睡睡得有点沉，醒来愣了一会儿。',
+  '靠在床头翻了很久的旧照片。',
+] as const
+
+const FREE_OUTCOMES = [
+  '晚上在看剧本，边看边记了几笔。',
+  '开了部电影，看到一半睡着了。',
+  '整理了一下房间，丢掉一些一直没用的东西。',
+  '在阳台上站了一会儿，没做别的。',
+] as const
+
+/** Kinds that are ordinary enough to only sometimes become a sharable event. */
+const EVERYDAY_KINDS = new Set<LifeBlockKind>(['routine', 'meal', 'rest']);
+const FREE_KINDS = new Set<LifeBlockKind>(['personal'])
+
 export interface GeneratedDayPlan {
   templateId: string
   seed: string
@@ -229,6 +268,43 @@ export function generateDayPlan(input: {
       title: `在${personalPlace}`,
       summary: '今天有一点自己的时间。',
       outcome: pick(random, PERSONAL_OUTCOMES),
+      importance: 0.3,
+      status: 'scheduled',
+    })
+  }
+
+  // Ordinary days still leave small traces. One or two of these per day is
+  // enough to keep the life slice from reading as work-only; they are capped
+  // low so they never crowd out a real event in "最近".
+  const everydayBlocks = blocks.filter(block => EVERYDAY_KINDS.has(block.kind))
+  for (const block of everydayBlocks) {
+    if (!chance(random, block.kind === 'routine' ? 0.5 : 0.35))
+      continue
+    events.push({
+      id: `event:${input.characterId}:${input.date}:${block.kind}:${block.startAt}`,
+      startAt: block.startAt,
+      endAt: block.endAt,
+      kind: block.kind,
+      title: block.title,
+      summary: '',
+      outcome: pick(random, block.kind === 'meal'
+        ? MEAL_OUTCOMES
+        : block.kind === 'rest' ? REST_OUTCOMES : ROUTINE_OUTCOMES),
+      importance: 0.3,
+      status: 'scheduled',
+    })
+  }
+  for (const block of blocks.filter(block => FREE_KINDS.has(block.kind))) {
+    if (!chance(random, 0.4))
+      continue
+    events.push({
+      id: `event:${input.characterId}:${input.date}:free:${block.startAt}`,
+      startAt: block.startAt,
+      endAt: block.endAt,
+      kind: 'free',
+      title: block.title,
+      summary: '',
+      outcome: pick(random, FREE_OUTCOMES),
       importance: 0.3,
       status: 'scheduled',
     })

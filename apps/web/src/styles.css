@@ -665,6 +665,11 @@ select:focus-visible {
   color: var(--faint);
 }
 
+.message-status.is-asleep {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .context-divider {
   display: flex;
   align-items: center;

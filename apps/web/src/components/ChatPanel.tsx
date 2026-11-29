@@ -170,7 +170,9 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
                       ? '等待回复…'
                       : message.replyStatus === 'failed'
                         ? '未收到回复'
-                        : '已停止'}
+                        : message.replyStatus === 'asleep'
+                          ? '她睡了，明早会看到'
+                          : '已停止'}
                   </div>
                 )}
               </article>

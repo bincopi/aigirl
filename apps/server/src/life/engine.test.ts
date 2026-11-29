@@ -97,4 +97,78 @@ describe('life engine', () => {
     // Still within the injected-life budget.
     expect(estimateTokens(snapshot.context)).toBeLessThan(470)
   })
+
+  it('does not let energy and stress ratchet to their limits over weeks', () => {
+    const { engine } = createEngine()
+    const start = Date.parse('2026-11-02T00:00:00+08:00')
+    for (let day = 0; day < 28; day += 1) {
+      const at = new Date(start + (day * 24 + 23) * 3600_000 + 59 * 60_000)
+      engine.advanceTo(at)
+      const state = engine.getToday(at).state
+
+      // Every weekday schedules two work events; before block recovery existed
+      // nothing could undo that drain, so energy hit 0 and stayed there.
+      expect(state.energy).toBeGreaterThan(10)
+      expect(state.energy).toBeLessThanOrEqual(100)
+      expect(state.stress).toBeLessThanOrEqual(100)
+      expect(state.focus).toBeGreaterThan(0)
+    }
+  })
+
+  it('brings energy and focus back toward the middle instead of pinning', () => {
+    const { engine } = createEngine()
+    const start = Date.parse('2026-11-02T00:00:00+08:00')
+    const samples: number[] = []
+    for (let day = 0; day < 28; day += 1) {
+      const at = new Date(start + (day * 24 + 23) * 3600_000 + 59 * 60_000)
+      engine.advanceTo(at)
+      samples.push(engine.getToday(at).state.focus)
+    }
+    const lastWeek = samples.slice(-7)
+    const spread = Math.max(...lastWeek) - Math.min(...lastWeek)
+    // A monotonic drain would leave zero spread and a pinned floor.
+    expect(spread).toBeGreaterThan(3)
+    expect(Math.min(...lastWeek)).toBeGreaterThan(20)
+  })
+
+  it('gives her ordinary days, not only work', () => {
+    const { database, engine } = createEngine()
+    const start = Date.parse('2026-11-02T00:00:00+08:00')
+    for (let day = 0; day < 14; day += 1) {
+      engine.advanceTo(new Date(start + (day * 24 + 23) * 3600_000 + 59 * 60_000))
+    }
+    const kinds = (database.prepare(`
+      SELECT kind, COUNT(*) AS count FROM life_events GROUP BY kind
+    `).all() as Array<{ kind: string, count: number }>)
+      .filter(row => row.count > 0)
+      .map(row => row.kind)
+
+    expect(kinds).toContain('work')
+    // Without everyday events the only non-work kinds were social/personal.
+    expect(kinds).toContain('routine')
+    expect(kinds).toContain('meal')
+    expect(kinds.length).toBeGreaterThanOrEqual(5)
+  })
+
+  it('treats the night as sleep, not as something to answer from', () => {
+    const { engine } = createEngine()
+    engine.advanceTo(new Date('2026-11-27T09:00:00+08:00'))
+
+    // Saturday's sleep block is the authored night: 00:00–08:30. This is the
+    // window the "she is asleep" reply is built on.
+    expect(engine.sleepWindow(new Date('2026-11-28T00:30:00+08:00')).asleep).toBe(true)
+    expect(engine.sleepWindow(new Date('2026-11-28T03:00:00+08:00')).asleep).toBe(true)
+    expect(engine.sleepWindow(new Date('2026-11-28T08:00:00+08:00')).asleep).toBe(true)
+    // Waking up is fair game.
+    expect(engine.sleepWindow(new Date('2026-11-28T09:30:00+08:00')).asleep).toBe(false)
+    expect(engine.sleepWindow(new Date('2026-11-28T14:00:00+08:00')).asleep).toBe(false)
+  })
+
+  it('reports when she will wake up', () => {
+    const { engine } = createEngine()
+    engine.advanceTo(new Date('2026-11-27T09:00:00+08:00'))
+    const window = engine.sleepWindow(new Date('2026-11-28T03:00:00+08:00'))
+    expect(window.asleep).toBe(true)
+    expect(window.wakeAt).toBe(Date.parse('2026-11-28T08:30:00+08:00'))
+  })
 })

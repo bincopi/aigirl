@@ -441,6 +441,121 @@ describe('share queue in a chat turn', () => {
   })
 })
 
+describe('writing to her while she sleeps', () => {
+  it('answers with a fixed notice instead of calling the model', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-sleep-chat-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const memoryStore = new SqliteMemoryStore(database)
+    const conversationStore = new SqliteConversationStore(database)
+    const relationshipStore = new SqliteRelationshipStore(database)
+    const lifeEngine = new LifeEngine(database, 'mai')
+
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-27T09:00:00+08:00'))
+      lifeEngine.advanceTo(new Date())
+
+      let modelCalled = false
+      const runtime = {
+        async *stream() {
+          modelCalled = true
+          yield { type: 'text' as const, text: '这个不该出现。' }
+          yield { type: 'done' as const }
+        },
+      } as unknown as OpenAICompatibleRuntime
+      const app = createApp({
+        runtime,
+        memoryStore,
+        compactor: createTestCompactor(),
+        conversationStore,
+        memoryExtractor: createTestExtractor(),
+        relationshipStore,
+        lifeEngine,
+      })
+
+      // 03:00 on Saturday is inside the 00:00–08:30 sleep block.
+      vi.setSystemTime(new Date('2026-11-28T03:00:00+08:00'))
+      const response = await app.request('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId: 'conv-sleep',
+          assistantMessageId: 'assistant-sleep',
+          messages: [{ id: 'u-sleep', role: 'user', content: '睡了吗', createdAt: Date.now() }],
+        }),
+      })
+      const text = await response.text()
+
+      expect(response.status).toBe(200)
+      expect(modelCalled).toBe(false)
+      expect(text).toContain('麻衣已经睡了')
+      expect(text).toContain('08:30')
+      expect(text).toContain('"asleep":true')
+      // The user's message and the notice are both kept.
+      const stored = conversationStore.listRecent('conv-sleep')
+      expect(stored.some(message => message.content === '睡了吗')).toBe(true)
+      expect(stored.some(message => message.content.includes('麻衣已经睡了'))).toBe(true)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does call the model once she is up', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-awake-chat-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const memoryStore = new SqliteMemoryStore(database)
+    const conversationStore = new SqliteConversationStore(database)
+    const relationshipStore = new SqliteRelationshipStore(database)
+    const lifeEngine = new LifeEngine(database, 'mai')
+
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-27T09:00:00+08:00'))
+      lifeEngine.advanceTo(new Date())
+
+      let modelCalled = false
+      const runtime = {
+        async *stream() {
+          modelCalled = true
+          yield { type: 'text' as const, text: '醒了。' }
+          yield { type: 'done' as const }
+        },
+      } as unknown as OpenAICompatibleRuntime
+      const app = createApp({
+        runtime,
+        memoryStore,
+        compactor: createTestCompactor(),
+        conversationStore,
+        memoryExtractor: createTestExtractor(),
+        relationshipStore,
+        lifeEngine,
+      })
+
+      vi.setSystemTime(new Date('2026-11-28T10:00:00+08:00'))
+      const response = await app.request('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId: 'conv-awake',
+          assistantMessageId: 'assistant-awake',
+          messages: [{ id: 'u-awake', role: 'user', content: '早', createdAt: Date.now() }],
+        }),
+      })
+      await response.text()
+
+      expect(modelCalled).toBe(true)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('context budget in a chat turn', () => {
   /**
    * Regression: the route used to hand the compactor a base that already
