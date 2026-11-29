@@ -7,15 +7,24 @@
  *
  * How a model is framed on the phone screen.
  *
- * `zoom` multiplies the model's width against the screen width; `offsetY` is
- * where the model's bottom (its feet anchor) lands, as a fraction of screen
- * height. Models differ too much in canvas proportions — a tight bust versus a
- * full-body sheet with a wide transparent margin — for one formula to frame
- * all of them, so each entry is tuned by eye.
+ * `height` is how tall her drawn figure should be, as a fraction of screen
+ * height; `feet` is where the bottom of that figure lands, also as a fraction
+ * of screen height. Measured against the *drawn* subject rather than the canvas,
+ * so models with large transparent margins still end up at the same visual
+ * size. Height (not width) is the shared dimension: a bust and a full-body
+ * sheet both fill the same vertical band, and the wider one simply runs off the
+ * sides.
+ *
+ * `zoom` is an optional extra multiplier for models whose drawn subject includes
+ * a lot of scene — 阮梅 is framed by rocks and branches, so matching her *box*
+ * height to the screen would shrink the person herself.
  */
 export interface Live2DFraming {
-  zoom: number
-  offsetY: number
+  height: number
+  feet: number
+  zoom?: number
+  /** Extra horizontal nudge, as a fraction of screen width. */
+  offsetX?: number
 }
 
 export interface Live2DModelOption {
@@ -32,35 +41,35 @@ export const LIVE2D_MODELS: readonly Live2DModelOption[] = [
     id: 'haru',
     label: 'Haru（示例）',
     url: '/live2d/haru/haru_greeter_t05.model3.json',
-    framing: { zoom: 1.06, offsetY: 1.28 },
+    framing: { height: 0.84, feet: 1.08 },
   },
   {
     id: 'sparkle',
     label: '花火',
     url: '/live2d/sparkle/Sparkle.model3.json',
-    framing: { zoom: 1.06, offsetY: 1.28 },
+    framing: { height: 0.84, feet: 1.08 },
   },
   {
     id: 'jingliu',
     label: '镜流',
     url: '/live2d/jingliu/镜流.model3.json',
-    framing: { zoom: 1.06, offsetY: 1.28 },
+    framing: { height: 0.84, feet: 1.08 },
   },
   {
     id: 'ruanmei',
     label: '阮梅',
     url: '/live2d/ruanmei/1208阮梅1-12.20 - 动画.model3.json',
-    // A full-body sheet set among rocks and branches, with a lot of canvas
-    // above her head. Drawn wide so the scene reads, but placed high enough
-    // that her face is what you see under the title rather than stone.
-    framing: { zoom: 1.06, offsetY: 0.9 },
+    // Framed inside a rock-and-branch scene, so matching the drawn box to the
+    // screen height leaves her small. Zoomed in and cropped at the sides, the
+    // way the artwork was meant to be seen up close.
+    framing: { height: 0.84, feet: 0.98, zoom: 1.3, offsetX: -0.06 },
   },
   {
     id: 'march7',
     label: '三月七',
     url: '/live2d/march7/march 7th.model3.json',
     // Taller canvas than the others; her eyes land just under the chips.
-    framing: { zoom: 1.06, offsetY: 1.42 },
+    framing: { height: 0.84, feet: 1.08 },
   },
 ]
 

@@ -2,7 +2,6 @@ import type { EmotionName } from './emotions'
 import type {
   ChatHistoryMessage,
   ChatStreamEvent,
-  CharacterAsset,
   ConversationContext,
   MemoryEntry,
   MemoryInput,
@@ -81,16 +80,8 @@ export interface ConversationContextStore {
   clear(): Promise<void>
 }
 
-export interface AssetStore {
-  list(characterId: string): Promise<CharacterAsset[]>
-  put(asset: CharacterAsset): Promise<void>
-  delete(characterId: string, emotion: EmotionName): Promise<void>
-  clear(characterId: string): Promise<void>
-}
-
 export interface PlatformAdapter {
   readonly capabilities: RuntimeCapabilities
-  readonly assetStore: AssetStore
   readonly conversationStore: ConversationStore
   readonly conversationContextStore: ConversationContextStore
 }

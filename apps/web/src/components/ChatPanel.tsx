@@ -31,13 +31,14 @@ const NEAR_BOTTOM_PX = 72
 /**
  * The transcript, docked to the bottom of the screen.
  *
- * There is no header any more: her name, mood and presence live on the stage
- * behind the log, and settings sit in the top corner. The dock is only the
- * conversation plus the box you type in.
+ * There is no header any more: her name and mood live on the stage, settings
+ * sit in the top corner, and her listening state sits right above the input.
+ * The dock is only the conversation plus the box you type in.
  */
 export function ChatPanel() {
   const messages = useChatStore(state => state.messages)
   const streaming = useChatStore(state => state.streaming)
+  const speaking = useChatStore(state => state.speaking)
   const toolStatus = useChatStore(state => state.toolStatus)
   const error = useChatStore(state => state.error)
   const context = useChatStore(state => state.context)
@@ -271,6 +272,18 @@ export function ChatPanel() {
       )}
 
       <footer className="composer-wrap" ref={composerWrapRef}>
+        {/* Her listening state sits directly above the box you type in, which
+         * is where the eye already is while writing. */}
+        <div className={`presence ${speaking ? 'is-speaking' : ''}`}>
+          <span className="presence-wave" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          {streaming ? '正在回复' : speaking ? '正在说话' : '在听你说话'}
+        </div>
+
         <div className={`composer ${streaming ? 'is-streaming' : ''}`}>
           <textarea
             ref={textareaRef}

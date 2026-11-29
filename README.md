@@ -4,13 +4,13 @@
 
 - OpenAI 兼容接口的真实流式聊天
 - 浏览器语音朗读
-- Live2D 角色（静态立绘回退）、表情与口型联动
+- Live2D 角色（多模型切换）、表情与口型联动
 - 长期记忆与模型记忆工具
 - 候选记忆、自然语言纠错、SQLite 记忆库
 - 长期对话自动上下文压缩
 - 关系与好感度、随时间变化的语气
 - 动态生活：日程、事件、情绪/精力/压力与离线追赶
-- 立绘、语音、模型、上下文、记忆设置
+- 语音、模型、上下文、记忆设置
 - 为实时语音、云同步预留的接口和能力开关
 
 ## 快速开始
@@ -130,26 +130,17 @@ OPENAI_PROXY_URL=http://127.0.0.1:7890
   少量相关记忆。
 - 记忆被检索会提升访问次数和稳定性；遗忘只降低检索权重，不直接删除原始记录。
 
-## 上传立绘
-
-打开右上角设置，进入“立绘”。支持九种情绪：
-
-```text
-neutral / happy / sad / angry / think / surprised / awkward / question / curious
-```
-
-建议使用透明 PNG，并保持九张图片尺寸一致。至少上传 `neutral`，其他情绪缺失时会
-自动回落到 `neutral`。官方立绘仅作为你本地的个人非商用素材使用。
-
 ## Live2D 模型
 
 舞台默认加载 `apps/web/public/live2d/haru/haru_greeter_t05.model3.json`。
+可用模型在设置 → 模型里切换；清单在 `apps/web/src/lib/live2d-models.ts`，每个模型
+自带取景参数。
 Cubism Core 由 `apps/web/public/live2d/core/live2dcubismcore.min.js` 提供，并在
 `index.html` 中先于 React 入口执行。
 
 - 聊天情绪会驱动眼睛开闭、嘴型、脸红和头部/视线角度。
 - 朗读时用 `ParamMouthOpenY` 做口型同步。
-- 模型或 WebGL 加载失败时，会自动回退到已上传的静态立绘，再回退到上传占位。
+- 模型或 WebGL 加载失败时，舞台上会提示到设置里换一个模型。
 - 该模型是 Live2D 官方示例模型，仅限本地个人非商用；请保留模型目录下的
   `ReadMe.txt`。
 
@@ -206,7 +197,7 @@ docs              架构与路线图
 - `GET /api/v1/realtime`：实时语音 WebSocket 入口，当前返回 501
 - `SpeechProvider`：浏览器 TTS 的可替换接口
 - `RealtimeVoiceAdapter`：App 阶段实时语音适配器
-- `AvatarRenderer`：静态立绘、Live2D、VRM、Spine 的统一接口
+- `AvatarRenderer`：Live2D、VRM、Spine 的统一接口
 - `ConversationStore`：本地、服务端或云同步会话的统一接口
 
 更详细的设计见 `docs/architecture.md` 和 `docs/roadmap.md`。

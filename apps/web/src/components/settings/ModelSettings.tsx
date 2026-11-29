@@ -1,7 +1,11 @@
+import { useEffect, useState } from 'react'
+
 import { RefreshCw } from 'lucide-react'
 
 import { useHealthStore } from '../../store/useHealthStore'
 import { useSettingsStore } from '../../store/useSettingsStore'
+import { LIVE2D_MODELS, detectAvailableModels, findLive2DModel } from '../../lib/live2d-models'
+import type { Live2DModelOption } from '../../lib/live2d-models'
 
 export function ModelSettings() {
   const health = useHealthStore(state => state.health)
@@ -14,7 +18,24 @@ export function ModelSettings() {
   const setTemperature = useSettingsStore(state => state.setTemperature)
   const userName = useSettingsStore(state => state.userName)
   const setUserName = useSettingsStore(state => state.setUserName)
+  const live2dModelId = useSettingsStore(state => state.live2dModel)
+  const setLive2dModel = useSettingsStore(state => state.setLive2dModel)
+  const live2dModel = findLive2DModel(live2dModelId)
+  const [modelOptions, setModelOptions] = useState<readonly Live2DModelOption[]>(LIVE2D_MODELS)
   const configured = health?.capabilities.chat === true
+
+  // Only list model folders that are actually on disk; the extra ones are
+  // git-ignored, so a fresh clone should not offer entries that would 404.
+  useEffect(() => {
+    let cancelled = false
+    void detectAvailableModels().then((models) => {
+      if (!cancelled)
+        setModelOptions(models)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   return (
     <section className="settings-section">
@@ -69,6 +90,26 @@ export function ModelSettings() {
         />
         <small>低一些更克制，高一些更即兴。麻衣通常适合 0.7–0.95。</small>
       </label>
+
+      <div className="settings-section-head is-spaced">
+        <h3>Live2D 模型</h3>
+        <p>切换后舞台会重新加载模型。这是唯一的切换入口。</p>
+      </div>
+
+      <div className="model-cards">
+        {modelOptions.map(model => (
+          <button
+            key={model.id}
+            type="button"
+            className={`model-card ${model.id === live2dModel.id ? 'is-active' : ''}`}
+            onClick={() => setLive2dModel(model.id)}
+            aria-pressed={model.id === live2dModel.id}
+          >
+            <span className="model-card-name">{model.label}</span>
+            <span className="model-card-id">{model.id}</span>
+          </button>
+        ))}
+      </div>
 
       <button type="button" className="outline-button" onClick={() => void load()} disabled={loading}>
         <RefreshCw size={15} className={loading ? 'spin' : ''} />

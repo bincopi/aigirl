@@ -3,14 +3,12 @@ import {
   Database,
   HardDrive,
   Heart,
-  Image,
   Layers,
   SlidersHorizontal,
   Volume2,
   X,
 } from 'lucide-react'
 
-import { ArtSettings } from './settings/ArtSettings'
 import { ContextSettings } from './settings/ContextSettings'
 import { DataSettings } from './settings/DataSettings'
 import { MemorySettings } from './settings/MemorySettings'
@@ -28,7 +26,6 @@ const tabs = [
   { id: 'voice', label: '语音', icon: Volume2 },
   { id: 'context', label: '上下文', icon: Layers },
   { id: 'relationship', label: '关系', icon: Heart },
-  { id: 'art', label: '立绘', icon: Image },
   { id: 'memory', label: '记忆', icon: Database },
   { id: 'data', label: '数据', icon: HardDrive },
 ] as const
@@ -98,7 +95,6 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
           {activeTab === 'voice' && <VoiceSettings />}
           {activeTab === 'context' && <ContextSettings />}
           {activeTab === 'relationship' && <RelationshipSettings />}
-          {activeTab === 'art' && <ArtSettings />}
           {activeTab === 'memory' && <MemorySettings />}
           {activeTab === 'data' && <DataSettings />}
         </div>

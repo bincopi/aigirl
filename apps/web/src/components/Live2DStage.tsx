@@ -26,7 +26,7 @@ interface Live2DStageProps {
   /** Public path to the `.model3.json` entry; changing it reloads the model. */
   modelUrl: string
   /** How this particular model is framed on the phone screen. */
-  framing: { zoom: number, offsetY: number }
+  framing: { height: number, feet: number, zoom?: number, offsetX?: number }
   emotion: EmotionName
   speaking: boolean
   onReady?: () => void
@@ -221,6 +221,72 @@ export function Live2DStage({
         }
       }
 
+      /*
+       * The box of what is actually drawn, in model units.
+       *
+       * Cubism canvases are mostly transparent margin — 阮梅's sheet is
+       * 6944×7016 with the figure occupying a fraction of it — so the canvas
+       * size says almost nothing about how big she will look on screen.
+       * Summing the visible vertices gives the real subject box, which is what
+       * every model should be framed by.
+       *
+       * Measured once, on a frame where the vertex data exists: the vertices
+       * move with every blink and breath, and only the resting pose is needed.
+       */
+      let subjectBox: { width: number, height: number, centerX: number } | null = null
+
+      const measureSubject = (): { width: number, height: number, centerX: number } | null => {
+        if (subjectBox)
+          return subjectBox
+
+        const coreModel = (model?.internalModel.coreModel ?? model?.internalModel) as unknown as {
+          getDrawableCount?: () => number
+          getDrawableVertexPositions?: (index: number) => Float32Array | undefined
+          getDrawableOpacity?: (index: number) => number
+        }
+        const count = coreModel.getDrawableCount?.() ?? 0
+        if (count === 0)
+          return null
+
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        for (let index = 0; index < count; index += 1) {
+          if ((coreModel.getDrawableOpacity?.(index) ?? 1) <= 0.01)
+            continue
+          const vertices = coreModel.getDrawableVertexPositions?.(index)
+          if (!vertices || vertices.length === 0)
+            continue
+          for (let i = 0; i < vertices.length; i += 2) {
+            const x = vertices[i] ?? 0
+            const y = vertices[i + 1] ?? 0
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+          }
+        }
+        if (!Number.isFinite(minX) || !Number.isFinite(minY))
+          return null
+
+        /*
+         * Vertices arrive in canvas units: x is normalised to the canvas width
+         * (-0.5…0.5), y counts in canvas heights from the centre. Both scale by
+         * the model's own internal width, which is what the renderer draws in.
+         */
+        const modelWidth = model?.internalModel.width || model?.width || 1
+        subjectBox = {
+          width: (maxX - minX) * modelWidth,
+          height: (maxY - minY) * modelWidth,
+          // Horizontal centre of the drawn subject, relative to the model
+          // anchor (the canvas centre). A model framed inside scenery has its
+          // figure off-centre, and that is what has to land on screen centre.
+          centerX: ((minX + maxX) / 2) * modelWidth,
+        }
+        return subjectBox
+      }
+
       const emotionValues = new Map<string, number>()
       let mouth = 0
       let mouthPhase = 0
@@ -234,18 +300,28 @@ export function Live2DStage({
         const height = Math.max(1, container.clientHeight)
         app.renderer.resize(width, height)
 
-        const modelWidth = model.internalModel.width || model.width || 1
+        const subject = measureSubject()
+
         /*
-         * The canvas spans the whole phone screen, but only a band of it is
-         * actually free: her name and mood sit at the top, the conversation at
-         * the bottom. Canvas proportions differ enormously between models — the
-         * Haru example is a tight bust (2400×4500) while 阮梅 is a full-body
-         * sheet with a wide transparent margin (6944×7016) — so each model
-         * carries its own framing instead of pretending one formula suits all.
+         * Frame every model by the *drawn* figure, not by its canvas, so they
+         * all read at the same size on screen however much transparent margin
+         * the author left around her. Height is the shared dimension: a bust
+         * and a full-body sheet then both fill the same vertical band, and the
+         * wider one simply runs off the sides, which reads as framing rather
+         * than as a model that failed to fit.
          */
-        const scale = (width * framing.zoom) / modelWidth
+        const scale = (height * framing.height) / (subject?.height ?? model.internalModel.height ?? height) * (framing.zoom ?? 1)
         model.scale.set(scale)
-        model.position.set(width * 0.5, height * framing.offsetY)
+        const centerX = (subject?.centerX ?? 0) * scale
+        model.position.set(
+          width * 0.5 - centerX + width * (framing.offsetX ?? 0),
+          height * framing.feet,
+        )
+
+        // The first layout can run before the vertex data exists; try again on
+        // the next frame until the measurement succeeds.
+        if (!subject)
+          requestAnimationFrame(layout)
       }
 
       beforeModelUpdate = () => {

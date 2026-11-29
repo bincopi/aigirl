@@ -249,18 +249,3 @@ export interface HealthResponse {
   memoryCount: number
   candidateCount: number
 }
-
-export interface CharacterAsset {
-  characterId: string
-  emotion: EmotionName
-  blob: Blob
-  fileName: string
-  updatedAt: number
-}
-
-export interface CharacterAssetView {
-  emotion: EmotionName
-  url: string
-  fileName: string
-  updatedAt: number
-}

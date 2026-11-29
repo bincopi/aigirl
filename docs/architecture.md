@@ -18,14 +18,13 @@ data            SQLite memory, message history, candidates and versions
 - `ChatProvider`: streaming text + tool-capable model providers.
 - `SpeechProvider`: browser speech now, server/cloud speech later.
 - `RealtimeVoiceAdapter`: reserved for the App-stage realtime voice session.
-- `AvatarRenderer`: Live2D now, static tachie fallback, VRM/Spine later.
+- `AvatarRenderer`: Live2D, one model per entry in `apps/web/src/lib/live2d-models.ts`.
 - `MemoryStore`: SQLite now; structured memory, candidates, versions, retrieval.
 - `ConversationStore`: browser UI history now; server SQLite stores raw messages.
 - `ConversationContextStore`: rolling summary and covered message ids.
 - `ContextCompactor`: rolling summary, target budget, safe fact extraction.
 - `MemoryExtractor`: per-turn candidate extraction with source message ids.
 - `RelationshipStore`: affinity, stage, daily cap and tone state.
-- `AssetStore`: IndexedDB now, object storage later.
 - `PlatformAdapter`: keeps browser APIs out of the runtime core.
 
 ## Runtime flow

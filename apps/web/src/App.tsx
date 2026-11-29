@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 import { CharacterStage } from './components/CharacterStage'
 import { ChatPanel } from './components/ChatPanel'
 import { SettingsDrawer } from './components/SettingsDrawer'
-import { useAssetStore } from './store/useAssetStore'
 import { useChatStore } from './store/useChatStore'
 import { useHealthStore } from './store/useHealthStore'
 import { useMemoryStore } from './store/useMemoryStore'
@@ -15,7 +14,6 @@ export function App() {
   useEffect(() => {
     void useHealthStore.getState().load()
     void useChatStore.getState().hydrate()
-    void useAssetStore.getState().load()
     void useMemoryStore.getState().load()
     void useRelationshipStore.getState().load()
   }, [])

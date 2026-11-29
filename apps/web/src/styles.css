@@ -212,13 +212,6 @@ select:focus-visible {
   animation: rise-in 900ms var(--ease-out) both;
 }
 
-.stage-kicker {
-  margin: 0 0 clamp(6px, 1.6cqh, 16px);
-  color: var(--faint);
-  font-size: clamp(8px, 2.3cqw, 10px);
-  letter-spacing: 0.3em;
-}
-
 .stage-identity h1 {
   margin: 0;
   font-family: var(--serif);
@@ -229,26 +222,14 @@ select:focus-visible {
   text-shadow: 0 8px 34px rgba(0, 0, 0, 0.45);
 }
 
-.stage-tagline {
-  margin: clamp(6px, 1.4cqh, 12px) 0 0;
-  color: var(--muted);
-  font-size: clamp(10.5px, 2.9cqw, 13px);
-  letter-spacing: 0.06em;
-  text-shadow: 0 2px 14px rgba(3, 8, 14, 0.8);
-}
-
-.stage-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: clamp(8px, 2.4cqw, 14px);
-  margin-top: clamp(10px, 2.2cqh, 20px);
-}
-
+/* Mood, right under her name. Everything else that used to sit here — the
+ * kicker, the tagline, the relationship stage — said less than the face above
+ * it, so it is gone. */
 .emotion-chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  margin-top: clamp(8px, 1.8cqh, 16px);
   padding: clamp(5px, 1.2cqh, 8px) clamp(9px, 2.6cqw, 13px);
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -307,22 +288,6 @@ select:focus-visible {
 
 .stage-settings:active {
   transform: scale(0.94);
-}
-
-.relationship-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: clamp(5px, 1.2cqh, 8px) clamp(9px, 2.6cqw, 13px);
-  border: 1px solid rgba(197, 169, 125, 0.2);
-  border-radius: 999px;
-  background: rgba(9, 17, 29, 0.62);
-  text-shadow: 0 1px 8px rgba(3, 8, 14, 0.8);
-  color: var(--faint);
-  font-size: clamp(9.5px, 2.5cqw, 11px);
-  letter-spacing: 0.06em;
-  backdrop-filter: blur(10px);
-  animation: fade-in 700ms 260ms ease both;
 }
 
 .stage-character {
@@ -518,83 +483,6 @@ select:focus-visible {
   margin-top: 10px;
 }
 
-/*
- * The bottom strip under the composer: presence on the left, the model picker
- * and 更换立绘 on the right. It sits outside the chat dock so the log never
- * has to fight it for space.
- */
-.stage-footer {
-  position: absolute;
-  z-index: 7;
-  right: calc(clamp(14px, 4.6cqw, 40px) + var(--safe-right));
-  left: calc(clamp(14px, 4.6cqw, 40px) + var(--safe-left));
-  bottom: calc(clamp(7px, 1.3cqh, 12px) + var(--safe-bottom));
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  color: var(--faint);
-  font-size: 11px;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.stage-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: clamp(8px, 3cqw, 16px);
-  pointer-events: auto;
-}
-
-/* The footer is translucent chrome floating over the character; make sure
- * taps on it never fall through to the canvas. */
-.stage-footer .text-button,
-.model-picker select {
-  pointer-events: auto;
-}
-
-/* Live2D model switcher, sitting quietly in the corner. */
-.model-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--faint);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-}
-
-.model-picker select {
-  padding: 4px 22px 4px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background:
-    linear-gradient(45deg, transparent 50%, var(--faint) 50%) calc(100% - 11px) 50% / 4px 4px no-repeat,
-    linear-gradient(135deg, var(--faint) 50%, transparent 50%) calc(100% - 7px) 50% / 4px 4px no-repeat,
-    rgba(9, 17, 29, 0.72);
-  color: var(--muted);
-  font-size: 10.5px;
-  appearance: none;
-  cursor: pointer;
-  backdrop-filter: blur(10px);
-  transition: color 160ms ease, border-color 160ms ease;
-}
-
-.model-picker select:hover,
-.model-picker select:focus-visible {
-  border-color: rgba(197, 169, 125, 0.4);
-  color: var(--text);
-  outline: none;
-}
-
-.model-picker option {
-  background: #0a131f;
-  color: var(--text);
-}
-
-.stage-footer .text-button {
-  pointer-events: auto;
-}
-
 .presence {
   display: inline-flex;
   align-items: center;
@@ -655,11 +543,11 @@ select:focus-visible {
   left: 0;
   display: flex;
   justify-content: center;
-  /* The bottom gap is where the presence strip and 更换立绘 live; the extra
-   * safe-area inset keeps the composer off the home bar. */
+  /* The composer is the last row on the screen now; the safe-area inset keeps
+   * it off the home bar. */
   padding:
     0 calc(clamp(14px, 4.6cqw, 40px) + var(--safe-right))
-    calc(clamp(30px, 5.2cqh, 42px) + var(--safe-bottom))
+    calc(clamp(10px, 1.8cqh, 16px) + var(--safe-bottom))
     calc(clamp(14px, 4.6cqw, 40px) + var(--safe-left));
   pointer-events: none;
 }
@@ -994,7 +882,17 @@ select:focus-visible {
 }
 
 .composer-wrap {
-  padding: 8px 2px 0;
+  padding: 6px 2px 0;
+}
+
+/* Her listening state, directly above the input: the wave animation is tied to
+ * speech, and the label covers the other two states. */
+.composer-wrap .presence {
+  padding: 0 4px 6px;
+  color: var(--faint);
+  font-size: clamp(9px, 2.5cqw, 10px);
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 8px rgba(3, 8, 14, 0.8);
 }
 
 /* Floating "jump to latest" chip, shown only while scrolled up in history.
@@ -1271,8 +1169,7 @@ select:focus-visible {
   border-top: 1px solid var(--line);
 }
 
-/* Live2D model cards in 设置 → 立绘. The stage footer has the same switch, but
- * it is out of reach on a phone. */
+/* Live2D model cards in 设置 → 模型: the only place to switch models. */
 .model-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
@@ -1658,108 +1555,6 @@ select:focus-visible {
 
 .relationship-stage-list .is-current span {
   color: var(--text);
-}
-
-.asset-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.asset-slot {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  padding: 8px;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.018);
-}
-
-.asset-slot.has-image {
-  border-color: rgba(197, 169, 125, 0.2);
-}
-
-.asset-preview {
-  display: grid;
-  place-items: center;
-  height: 94px;
-  overflow: hidden;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.032), transparent);
-  color: var(--faint);
-}
-
-.asset-preview img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-.asset-title {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.asset-title strong {
-  color: var(--text);
-  font-size: 10.5px;
-  font-weight: 500;
-}
-
-.asset-title code {
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: 8.5px;
-}
-
-.asset-file {
-  overflow: hidden;
-  color: var(--faint);
-  font-size: 8.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.asset-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.mini-upload {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 5px;
-  border: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 9.5px;
-  cursor: pointer;
-}
-
-.mini-upload:hover {
-  border-color: var(--accent);
-  color: var(--text);
-}
-
-.mini-upload input {
-  display: none;
-}
-
-.mini-danger {
-  display: grid;
-  place-items: center;
-  width: 25px;
-  height: 25px;
-  padding: 0;
-  border: 1px solid var(--line);
-  background: none;
-  color: #dca0a0;
-  cursor: pointer;
 }
 
 .memory-form {
@@ -2154,29 +1949,19 @@ select:focus-visible {
   }
 }
 
-/* Landscape on a phone, or a very narrow window: the footer cannot hold
- * presence + picker + button side by side, so the picker is what stays. */
+/* Landscape on a phone, or a very narrow window: the dock needs every row it
+ * can get, so her listening state goes before anything else does. */
 @container screen (max-width: 320px) {
-  .presence,
-  .stage-footer .text-button {
+  .presence {
     display: none;
-  }
-
-  .stage-footer {
-    justify-content: flex-end;
   }
 }
 
-/* Short screens: the title block gives up its second line so the log is not
- * pushed off the bottom. */
+/* Short screens: her name and mood stay, but the mood chip gives up its
+ * vertical padding so the log is not pushed off the bottom. */
 @container screen (max-height: 480px) {
-  .stage-tagline,
-  .relationship-chip {
-    display: none;
-  }
-
-  .stage-chips {
-    margin-top: 8px;
+  .emotion-chip {
+    margin-top: 6px;
   }
 
   .chat-dock {
@@ -2191,12 +1976,6 @@ select:focus-visible {
 
   .stage-character {
     padding: 18cqh 2cqw 28cqh;
-  }
-
-  /* The picker is the widest thing in the footer; on a small screen the label
-   * goes and the button stays. */
-  .model-picker > span {
-    display: none;
   }
 
   .chat-dock {
@@ -2234,9 +2013,6 @@ select:focus-visible {
     grid-template-columns: 1fr;
   }
 
-  .asset-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 /* Tall screens (most phones): let the log breathe a little more. */
