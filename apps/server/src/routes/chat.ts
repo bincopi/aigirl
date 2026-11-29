@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 
-import { estimateRequestTokens, getMessageKey, normalizeAssistantText, pruneContext } from '@aigirl/shared'
+import { estimateRequestTokens, estimateTokens, getMessageKey, normalizeAssistantText, pruneContext, REQUEST_OVERHEAD_TOKENS } from '@aigirl/shared'
 
 import { character } from '../character'
 import { env } from '../env'
@@ -141,10 +141,10 @@ export function createChatRoute(
       shareContext,
       gapContext,
     })
-    const basePromptTokens = estimateRequestTokens({
-      systemPrompt: baseSystemPrompt,
-      messages: storedMessages,
-    })
+    // System prompt and framing only. History messages are counted by the
+    // compactor from the same payload it decides to cut, so passing a total
+    // here would double-count them and compact on every single turn.
+    const basePromptTokens = estimateTokens(baseSystemPrompt) + REQUEST_OVERHEAD_TOKENS
     const autoCompact = env.AUTO_COMPACT && (parsed.data.autoCompact ?? true)
     const inspection = compactor.inspect({
       messages: parsed.data.messages,

@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { estimateRequestTokens } from '@aigirl/shared'
+import { estimateTokens, REQUEST_OVERHEAD_TOKENS } from '@aigirl/shared'
 
 import { buildSystemPrompt } from '../prompt'
 import { character } from '../character'
@@ -39,10 +39,8 @@ export function createCompactRoute(
       character,
       memories,
     })
-    const basePromptTokens = estimateRequestTokens({
-      systemPrompt: baseSystemPrompt,
-      messages: parsed.data.messages,
-    })
+    // System prompt and framing only; the compactor counts the messages itself.
+    const basePromptTokens = estimateTokens(baseSystemPrompt) + REQUEST_OVERHEAD_TOKENS
 
     try {
       const result = await compactor.compact({

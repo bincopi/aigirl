@@ -28,6 +28,11 @@ import {
 export interface ContextCompactionInput {
   messages: ChatHistoryMessage[]
   context?: ConversationContext | undefined
+  /**
+   * Everything in the request that is not a history message: the system prompt,
+   * request framing, timestamps. Passing message tokens here as well would
+   * count them twice and make every turn look like it is over budget.
+   */
   basePromptTokens: number
   force?: boolean
   autoCompact?: boolean

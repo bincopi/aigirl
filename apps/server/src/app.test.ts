@@ -440,3 +440,78 @@ describe('share queue in a chat turn', () => {
     }
   })
 })
+
+describe('context budget in a chat turn', () => {
+  /**
+   * Regression: the route used to hand the compactor a base that already
+   * contained every history message, and inspect() counted them again. A
+   * 300-message conversation with ~9k tokens of history looked like ~15k
+   * against a 12k budget, so every single turn triggered a summary.
+   */
+  it('does not treat the history as extra system-prompt weight', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-budget-chat-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const memoryStore = new SqliteMemoryStore(database)
+    const conversationStore = new SqliteConversationStore(database)
+
+    let seenBase = -1
+    let seenPreview = -1
+    const compactor: ContextCompactorLike = {
+      inspect: (input) => {
+        seenBase = input.basePromptTokens
+        const preview = {
+          shouldCompact: false,
+          estimatedTokens: 0,
+          compactableCount: 0,
+        }
+        seenPreview = preview.estimatedTokens
+        return preview
+      },
+      compact: async () => ({
+        context: emptyContext(),
+        compacted: false,
+        compactedCount: 0,
+        factsSaved: 0,
+      }),
+    }
+
+    const runtime = {
+      async *stream() {
+        yield { type: 'text' as const, text: '嗯。' }
+        yield { type: 'done' as const }
+      },
+    } as unknown as OpenAICompatibleRuntime
+
+    const app = createApp({
+      runtime,
+      memoryStore,
+      compactor,
+      conversationStore,
+      memoryExtractor: createTestExtractor(),
+      relationshipStore: new SqliteRelationshipStore(database),
+      lifeEngine: new LifeEngine(database, 'mai'),
+    })
+
+    const history = Array.from({ length: 300 }, (_, index) => ({
+      id: `m-${index}`,
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content: `第 ${index} 条消息，内容足够长，用来触发上下文预算。`,
+      createdAt: 1_000 + index,
+    }))
+
+    const response = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: 'conv-budget', messages: history }),
+    })
+    await response.text()
+
+    // The base is only the system prompt plus framing; message tokens are the
+    // compactor's job.
+    expect(seenPreview).toBeGreaterThanOrEqual(0)
+    expect(seenBase).toBeGreaterThan(500)
+    expect(seenBase).toBeLessThan(4_000)
+  })
+})
