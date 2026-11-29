@@ -25,6 +25,15 @@ const suggestions = [
   '这么晚还没睡，是在等我吗？',
 ]
 
+/**
+ * How many messages stay visible in the floating log.
+ *
+ * Not a hard limit on history — everything is still stored and sent — only on
+ * what is drawn over the character at once. Two exchanges is the most that can
+ * sit above the composer without covering her face.
+ */
+const VISIBLE_MESSAGE_COUNT = 3
+
 export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
   const messages = useChatStore(state => state.messages)
   const streaming = useChatStore(state => state.streaming)
@@ -71,6 +80,12 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
     -1,
   )
 
+  // Floating over the character, the log has to stay short: show only the last
+  // few turns and let the rest scroll out of view. Always keep the newest
+  // assistant message, so the reply currently streaming is never hidden.
+  const visibleMessages = messages.slice(-VISIBLE_MESSAGE_COUNT)
+  const visibleStartIndex = messages.length - visibleMessages.length
+
   async function submit() {
     const text = draft.trim()
     if (!text || streaming || !configured)
@@ -87,6 +102,7 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
 
   return (
     <section className="chat-panel" aria-label="和麻衣聊天">
+      <div className="chat-dock">
       <header className="chat-header">
         <div>
           <div className="chat-name">{MAI_CHARACTER.name}</div>
@@ -141,7 +157,8 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
           </div>
         )}
 
-        {messages.map((message, index) => {
+        {visibleMessages.map((message, offset) => {
+          const index = visibleStartIndex + offset
           const isAssistant = message.role === 'assistant'
           const isLast = index === messages.length - 1
           const content = message.content.trim()
@@ -149,7 +166,6 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
           return (
             <Fragment key={message.id}>
               <article className={`message ${isAssistant ? 'assistant' : 'user'}`}>
-                {isAssistant && <div className="message-author">麻衣</div>}
                 <div className={`message-text ${content ? '' : 'is-empty'}`}>
                   {content
                     ? content
@@ -278,6 +294,7 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
           <span>{lastMessage?.role === 'assistant' ? '文字会被朗读' : '语音将在 App 版开放'}</span>
         </div>
       </footer>
+      </div>
     </section>
   )
 }

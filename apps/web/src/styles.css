@@ -90,9 +90,10 @@ select:focus-visible {
 }
 
 .app-shell {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(380px, 32vw, 470px);
+  position: relative;
   min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
 /* Stage */
@@ -101,6 +102,7 @@ select:focus-visible {
   position: relative;
   isolation: isolate;
   min-height: 100dvh;
+  height: 100dvh;
   overflow: hidden;
   background:
     linear-gradient(90deg, rgba(7, 13, 22, 0.18), transparent 40%),
@@ -224,7 +226,8 @@ select:focus-visible {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 7vh 3vw 0;
+  /* Leave room for the floating chat dock so her feet are not behind it. */
+  padding: 7vh 3vw clamp(150px, 24dvh, 260px);
   pointer-events: none;
 }
 
@@ -284,7 +287,7 @@ select:focus-visible {
 
 .character-image {
   max-width: min(76vw, 820px);
-  max-height: 94dvh;
+  max-height: min(72dvh, 100%);
   object-fit: contain;
   transform-origin: 50% 100%;
   filter: drop-shadow(0 34px 54px rgba(0, 0, 0, 0.58));
@@ -471,54 +474,74 @@ select:focus-visible {
   color: var(--text);
 }
 
-/* Chat */
+/* Chat — floating over the bottom of the stage */
 
 .chat-panel {
-  position: relative;
+  position: absolute;
   z-index: 6;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
-  flex-direction: column;
-  height: 100dvh;
-  border-left: 1px solid var(--line);
-  background:
-    linear-gradient(180deg, rgba(10, 19, 31, 0.86), rgba(6, 12, 21, 0.97)),
-    var(--panel);
-  box-shadow: -24px 0 60px rgba(0, 0, 0, 0.16);
-  backdrop-filter: blur(22px);
+  justify-content: center;
+  padding: 0 clamp(16px, 3vw, 48px) clamp(14px, 2vh, 26px);
+  pointer-events: none;
 }
 
-.chat-panel::before {
+/*
+ * The dock itself is transparent: messages are drawn as individual bubbles so
+ * the character stays visible between and behind them. Only the composer gets a
+ * surface, because it is where typing happens.
+ */
+.chat-dock {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: min(56dvh, 520px);
+  pointer-events: auto;
+}
+
+/* A soft fade under the log keeps text legible without a solid panel. */
+.chat-dock::before {
   position: absolute;
-  top: 0;
+  z-index: -1;
   right: 0;
+  bottom: 0;
   left: 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(197, 169, 125, 0.28), transparent);
+  height: 40dvh;
+  background: linear-gradient(180deg, transparent, rgba(5, 10, 17, 0.5) 62%, rgba(5, 10, 17, 0.78));
   content: "";
   pointer-events: none;
 }
 
 .chat-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  padding: 26px 26px 20px;
-  border-bottom: 1px solid var(--line);
+  padding: 0 4px 10px;
+  border-bottom: none;
+}
+
+.chat-header > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
 }
 
 .chat-name {
   font-family: var(--serif);
-  font-size: 20px;
+  font-size: 15px;
   letter-spacing: 0.08em;
+  text-shadow: 0 2px 12px rgba(3, 8, 14, 0.8);
 }
 
 .chat-status {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-top: 7px;
-  color: var(--faint);
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 10px;
+  text-shadow: 0 2px 10px rgba(3, 8, 14, 0.8);
 }
 
 .status-dot {
@@ -599,62 +622,76 @@ select:focus-visible {
 .chat-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 30px 26px 22px;
+  overscroll-behavior: contain;
+  padding: 12px 4px 8px;
   scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(178, 201, 226, 0.18) transparent;
+  /* A partly visible bubble at the top fades out instead of being sliced. */
+  mask-image: linear-gradient(180deg, transparent, #000 52px);
 }
 
 .message {
-  margin-bottom: 30px;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 10px;
   animation: message-in 300ms ease both;
 }
 
-.message.assistant {
-  padding-left: 18px;
-  border-left: 1px solid var(--line);
-}
-
-.message-author {
-  margin-bottom: 10px;
-  color: var(--accent);
-  font-size: 10px;
-  letter-spacing: 0.18em;
-}
-
+/* Bubbles, transparent: the character reads through them. */
 .message-text {
-  color: #e7eef6;
+  max-width: min(80%, 560px);
+  padding: 10px 15px;
+  border-radius: 16px 16px 16px 5px;
+  background: rgba(8, 15, 26, 0.5);
+  color: #eaf1f8;
   font-family: var(--serif);
-  font-size: 16.5px;
-  line-height: 1.92;
+  font-size: 15.5px;
+  line-height: 1.82;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  backdrop-filter: blur(10px) saturate(120%);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
+  /* A thin edge instead of a fill: the shape stays readable over a bright
+   * character image while the inside remains see-through. */
+  border: 1px solid rgba(178, 201, 226, 0.2);
+  text-shadow: 0 1px 8px rgba(3, 8, 14, 0.75);
 }
 
 .message-text.is-empty {
-  min-height: 26px;
+  min-height: 22px;
 }
 
 .message.user {
-  display: flex;
-  justify-content: flex-end;
+  align-items: flex-end;
+}
+
+/* Long replies scroll inside their own bubble instead of pushing the composer
+ * down. Only kicks in when a single reply is unusually long. */
+.message.assistant .message-text {
+  max-height: 20em;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(178, 201, 226, 0.18) transparent;
 }
 
 .message.user .message-text {
-  max-width: 88%;
-  padding: 12px 16px;
-  border: 1px solid rgba(142, 183, 217, 0.13);
-  border-radius: 14px 14px 3px 14px;
-  background: rgba(112, 151, 188, 0.09);
-  color: #cfdeed;
+  border-radius: 16px 16px 5px 16px;
+  background: rgba(112, 151, 188, 0.22);
+  color: #dbe8f5;
   font-family: var(--sans);
   font-size: 13.5px;
   line-height: 1.7;
 }
 
 .message-status {
-  margin-top: 6px;
+  margin-top: 4px;
+  padding-right: 6px;
   color: var(--faint);
   font-size: 9px;
   text-align: right;
+  text-shadow: 0 1px 8px rgba(3, 8, 14, 0.8);
 }
 
 .message-status.is-failed {
@@ -674,10 +711,11 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 8px 0 26px;
+  margin: 4px 0 14px;
   color: var(--faint);
   font-size: 10px;
   letter-spacing: 0.04em;
+  text-shadow: 0 1px 8px rgba(3, 8, 14, 0.8);
 }
 
 .context-divider::before,
@@ -763,16 +801,16 @@ select:focus-visible {
 }
 
 .composer-wrap {
-  padding: 14px 22px 18px;
-  border-top: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(7, 13, 22, 0), rgba(7, 13, 22, 0.68));
+  padding: 8px 2px 0;
 }
 
 .composer {
-  padding: 12px 12px 10px 16px;
+  padding: 10px 10px 8px 15px;
   border: 1px solid var(--line-strong);
   border-radius: 16px;
-  background: rgba(12, 23, 37, 0.78);
+  background: rgba(8, 15, 26, 0.62);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
   transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
@@ -1783,16 +1821,9 @@ select:focus-visible {
 /* Responsive */
 
 @media (max-width: 980px) {
-  .app-shell {
-    grid-template-columns: 1fr;
-    grid-template-rows: 42dvh minmax(0, 1fr);
-    height: 100dvh;
-    min-height: 100dvh;
-  }
-
   .stage {
-    min-height: 0;
-    height: 42dvh;
+    min-height: 100dvh;
+    height: 100dvh;
   }
 
   .stage-identity {
@@ -1820,12 +1851,12 @@ select:focus-visible {
   }
 
   .stage-character {
-    padding: 4vh 4vw 0;
+    padding: 4vh 4vw clamp(170px, 38dvh, 320px);
   }
 
   .character-image {
     max-width: 88vw;
-    max-height: 42dvh;
+    max-height: 60dvh;
   }
 
   .stage-placeholder {
@@ -1839,40 +1870,46 @@ select:focus-visible {
   }
 
   .chat-panel {
-    height: auto;
-    min-height: 0;
-    border-top: 1px solid var(--line);
-    border-left: none;
-    box-shadow: 0 -20px 50px rgba(0, 0, 0, 0.18);
+    padding: 0 12px 10px;
+  }
+
+  .chat-dock {
+    max-height: min(56dvh, 560px);
+  }
+
+  .chat-dock::before {
+    height: 52dvh;
   }
 
   .chat-header {
-    padding: 14px 18px 12px;
+    padding: 0 2px 8px;
   }
 
   .chat-name {
-    font-size: 17px;
+    font-size: 14px;
   }
 
   .chat-scroll {
-    padding: 18px;
+    padding: 12px 2px 8px;
   }
 
   .composer-wrap {
-    padding: 10px 14px 12px;
+    padding: 6px 0 0;
   }
 
   .message {
-    margin-bottom: 22px;
+    margin-bottom: 10px;
   }
 
   .message-text {
+    max-width: 86%;
     font-size: 15px;
-    line-height: 1.82;
+    line-height: 1.78;
   }
 
   .inline-banner {
-    margin: 10px 14px 0;
+    margin: 10px 12px 0;
+    pointer-events: auto;
   }
 
   .settings-drawer {
@@ -1885,16 +1922,12 @@ select:focus-visible {
 }
 
 @media (max-width: 560px) {
-  .app-shell {
-    grid-template-rows: 38dvh minmax(0, 1fr);
-  }
-
-  .stage {
-    height: 38dvh;
+  .stage-character {
+    padding: 2vh 4vw clamp(180px, 42dvh, 340px);
   }
 
   .character-image {
-    max-height: 38dvh;
+    max-height: 54dvh;
   }
 
   .stage-placeholder {
@@ -1902,15 +1935,15 @@ select:focus-visible {
   }
 
   .chat-scroll {
-    padding: 16px 14px;
+    padding: 10px 0 6px;
   }
 
-  .message.assistant {
-    padding-left: 14px;
+  .message-text {
+    max-width: 92%;
   }
 
   .message.user .message-text {
-    max-width: 94%;
+    max-width: 92%;
   }
 
   .composer-note span:last-child {
