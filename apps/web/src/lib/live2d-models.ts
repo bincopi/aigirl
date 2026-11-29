@@ -60,9 +60,10 @@ export const LIVE2D_MODELS: readonly Live2DModelOption[] = [
     label: '阮梅',
     url: '/live2d/ruanmei/1208阮梅1-12.20 - 动画.model3.json',
     // Framed inside a rock-and-branch scene, so matching the drawn box to the
-    // screen height leaves her small. Zoomed in and cropped at the sides, the
-    // way the artwork was meant to be seen up close.
-    framing: { height: 0.84, feet: 0.98, zoom: 1.3, offsetX: -0.06 },
+    // screen height leaves her small. Zoomed in so the artwork reads up close,
+    // nudged right so her full body — including the leg on the left — clears
+    // the frame instead of being cropped at the knee.
+    framing: { height: 0.84, feet: 0.98, zoom: 1.3, offsetX: 0.14 },
   },
   {
     id: 'march7',
