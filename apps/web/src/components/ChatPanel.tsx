@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ArrowDown,
   LoaderCircle,
   Mic,
   Send,
@@ -26,13 +27,12 @@ const suggestions = [
 ]
 
 /**
- * How many messages stay visible in the floating log.
+ * How close to the bottom still counts as "following along".
  *
- * Not a hard limit on history — everything is still stored and sent — only on
- * what is drawn over the character at once. Two exchanges is the most that can
- * sit above the composer without covering her face.
+ * Inside this band new messages scroll into view automatically, like any chat
+ * app; outside it the user is reading history and must not be yanked down.
  */
-const VISIBLE_MESSAGE_COUNT = 3
+const NEAR_BOTTOM_PX = 72
 
 export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
   const messages = useChatStore(state => state.messages)
@@ -54,14 +54,39 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
   const autoSpeak = useSettingsStore(state => state.autoSpeak)
   const setAutoSpeak = useSettingsStore(state => state.setAutoSpeak)
   const [draft, setDraft] = useState('')
+  const [pinnedToBottom, setPinnedToBottom] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  useEffect(() => {
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const element = scrollRef.current
-    if (element)
-      element.scrollTop = element.scrollHeight
-  }, [messages, streaming, toolStatus])
+    if (!element)
+      return
+    element.scrollTo({ top: element.scrollHeight, behavior })
+    setPinnedToBottom(true)
+  }, [])
+
+  // Follow new messages only while the user is already near the bottom. Scrolled
+  // up into history, a reply must not yank the view away from what is being read.
+  useEffect(() => {
+    if (pinnedToBottom)
+      scrollToBottom()
+  }, [messages, streaming, toolStatus, pinnedToBottom, scrollToBottom])
+
+  // The composer grows upward as a draft gets longer, which shortens the log;
+  // stay pinned when that happens.
+  useEffect(() => {
+    if (pinnedToBottom)
+      scrollToBottom()
+  }, [draft, pinnedToBottom, scrollToBottom])
+
+  const handleScroll = useCallback(() => {
+    const element = scrollRef.current
+    if (!element)
+      return
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+    setPinnedToBottom(distance <= NEAR_BOTTOM_PX)
+  }, [])
 
   useEffect(() => {
     const textarea = textareaRef.current
@@ -79,12 +104,6 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
     (latest, message, index) => coveredIds.has(message.id) ? index : latest,
     -1,
   )
-
-  // Floating over the character, the log has to stay short: show only the last
-  // few turns and let the rest scroll out of view. Always keep the newest
-  // assistant message, so the reply currently streaming is never hidden.
-  const visibleMessages = messages.slice(-VISIBLE_MESSAGE_COUNT)
-  const visibleStartIndex = messages.length - visibleMessages.length
 
   async function submit() {
     const text = draft.trim()
@@ -150,15 +169,19 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
         </div>
       )}
 
-      <div ref={scrollRef} className="chat-scroll" aria-live="polite">
+      <div
+        ref={scrollRef}
+        className="chat-scroll"
+        aria-live="polite"
+        onScroll={handleScroll}
+      >
         {context?.summary && lastCoveredIndex === -1 && (
           <div className="context-divider">
             <span>较早的 {context.coveredMessageIds.length} 条对话已整理为摘要</span>
           </div>
         )}
 
-        {visibleMessages.map((message, offset) => {
-          const index = visibleStartIndex + offset
+        {messages.map((message, index) => {
           const isAssistant = message.role === 'assistant'
           const isLast = index === messages.length - 1
           const content = message.content.trim()
@@ -227,6 +250,19 @@ export function ChatPanel({ onOpenSettings }: ChatPanelProps) {
           </div>
         )}
       </div>
+
+      {/* Scrolled up into history: show the way back, the way a chat app does. */}
+      {!pinnedToBottom && (
+        <button
+          type="button"
+          className="scroll-to-latest"
+          onClick={() => scrollToBottom('smooth')}
+          aria-label="回到最新消息"
+        >
+          <ArrowDown size={15} />
+          <span>最新</span>
+        </button>
+      )}
 
       <footer className="composer-wrap">
         <div className={`composer ${streaming ? 'is-streaming' : ''}`}>

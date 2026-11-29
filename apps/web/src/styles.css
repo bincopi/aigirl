@@ -494,22 +494,23 @@ select:focus-visible {
  * surface, because it is where typing happens.
  */
 .chat-dock {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: min(760px, 100%);
-  max-height: min(56dvh, 520px);
+  max-height: min(72dvh, 680px);
+  min-height: 0;
   pointer-events: auto;
 }
 
-/* A soft fade under the log keeps text legible without a solid panel. */
+/* A soft fade under the log keeps text legible without a solid panel. It sits
+ * behind everything and covers the whole dock, so scrolling history stays
+ * readable all the way up. */
 .chat-dock::before {
   position: absolute;
   z-index: -1;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 40dvh;
-  background: linear-gradient(180deg, transparent, rgba(5, 10, 17, 0.5) 62%, rgba(5, 10, 17, 0.78));
+  inset: 0;
+  background: linear-gradient(180deg, rgba(5, 10, 17, 0) 0%, rgba(5, 10, 17, 0.34) 18%, rgba(5, 10, 17, 0.62) 55%, rgba(5, 10, 17, 0.8) 100%);
   content: "";
   pointer-events: none;
 }
@@ -621,9 +622,11 @@ select:focus-visible {
 
 .chat-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 12px 4px 8px;
+  /* Like a phone chat: history goes back indefinitely, newest at the bottom. */
+  padding: 14px 4px 10px;
   scroll-behavior: smooth;
   scrollbar-width: thin;
   scrollbar-color: rgba(178, 201, 226, 0.18) transparent;
@@ -664,16 +667,6 @@ select:focus-visible {
 
 .message.user {
   align-items: flex-end;
-}
-
-/* Long replies scroll inside their own bubble instead of pushing the composer
- * down. Only kicks in when a single reply is unusually long. */
-.message.assistant .message-text {
-  max-height: 20em;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(178, 201, 226, 0.18) transparent;
 }
 
 .message.user .message-text {
@@ -802,6 +795,37 @@ select:focus-visible {
 
 .composer-wrap {
   padding: 8px 2px 0;
+}
+
+/* Floating "jump to latest" chip, shown only while scrolled up in history.
+ * Anchored to the composer's top edge so it never sits over the message being
+ * read, and only as wide as its own text. */
+.scroll-to-latest {
+  position: absolute;
+  right: 10px;
+  /* Clear of the composer (≈72px) and its note (≈20px), so it floats over the
+   * last line of history instead of on top of the input. */
+  bottom: 108px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: rgba(10, 19, 31, 0.82);
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  transition: color 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.scroll-to-latest:hover {
+  color: var(--text);
+  border-color: rgba(197, 169, 125, 0.4);
+  transform: translateY(-1px);
 }
 
 .composer {
@@ -1874,11 +1898,7 @@ select:focus-visible {
   }
 
   .chat-dock {
-    max-height: min(56dvh, 560px);
-  }
-
-  .chat-dock::before {
-    height: 52dvh;
+    max-height: min(66dvh, 620px);
   }
 
   .chat-header {
