@@ -108,17 +108,120 @@ function tokenize(value: string): Set<string> {
   return tokens
 }
 
-function relevanceOf(query: Set<string>, memory: MemoryEntry): number {
+/**
+ * Minimum length for a matching token.
+ *
+ * In Chinese a single character matches almost any sentence, so only bigrams
+ * and whole Latin words carry signal. A one-character query ("嗯") matches
+ * nothing rather than everything, which is the safe default here.
+ */
+const MIN_TOKEN_LENGTH = 2
+
+/**
+ * How well a memory matches a query.
+ *
+ * Tags are the primary signal, not a decoration. A memory's literal wording is
+ * whatever the extractor happened to write; the tags are written specifically
+ * as "words the user may use later for this". So a tag match scores as a
+ * *phrase* match — the query contains the tag, not just shares a bigram with
+ * it — while body matches are still allowed to contribute a partial score.
+ *
+ * That distinction is what keeps "你在干嘛" from surfacing a memory that merely
+ * contains 干嘛 somewhere; nothing in that memory was tagged 干嘛.
+ */
+const TAG_PHRASE_WEIGHT = 0.75
+const TAG_TERM_WEIGHT = 0.5
+
+/**
+ * Floor for a memory to surface on its wording alone.
+ *
+ * Below this it is only kept by the level/type exemptions in search(), so a
+ * boundary or core fact is still always visible.
+ */
+const MIN_BODY_ONLY_SCORE = 0.5
+
+/**
+ * A body-only match must share at least this many distinct content words.
+ *
+ * One shared bigram is not evidence of a topic in Chinese: "知道啦" and a body
+ * containing "不知道能干嘛" share only 知/道, and "想喝点东西" and "收拾东西"
+ * share only 东西. Requiring two separate words makes those coincidences miss
+ * while a real question ("无糖乌龙茶") still lights up the whole phrase.
+ */
+const MIN_BODY_ONLY_HITS = 2
+
+/**
+ * Body-only matches rank below tag-backed ones at the same nominal score, so a
+ * curated tag outranks a coincidental overlap.
+ */
+const BODY_ONLY_DISCOUNT = 0.8
+
+function relevanceOf(
+  queryText: string,
+  query: Set<string>,
+  memory: MemoryEntry,
+): number {
   if (query.size === 0)
     return 0
 
-  const haystack = tokenize(`${memory.description} ${memory.body} ${memory.tags.join(' ')}`)
-  let matched = 0
-  for (const token of query) {
-    if (haystack.has(token))
-      matched += 1
+  const normalizedQuery = normalizeForPhrase(queryText)
+  let tagScore = 0
+  for (const tag of memory.tags) {
+    const normalizedTag = normalizeForPhrase(tag)
+    if (normalizedTag.length < MIN_TOKEN_LENGTH)
+      continue
+    // Whole tag appears in the query, e.g. tag "工作变动" in "最近工作变动很大".
+    if (normalizedQuery.includes(normalizedTag)) {
+      tagScore = Math.max(tagScore, TAG_PHRASE_WEIGHT)
+      continue
+    }
+    // The query's content words appear inside the tag, e.g. tag "培训" and the
+    // query "培训的事定了没". This is the direction that matters: the user's
+    // wording should find the tag, not the reverse.
+    const tagTokens = tokenize(tag)
+    let hits = 0
+    let total = 0
+    for (const token of query) {
+      if (token.length < MIN_TOKEN_LENGTH)
+        continue
+      total += 1
+      if (tagTokens.has(token))
+        hits += 1
+    }
+    if (total > 0)
+      tagScore = Math.max(tagScore, (hits / total) * TAG_TERM_WEIGHT)
   }
-  return Math.min(1, matched / Math.max(1, query.size))
+
+  const bodyTokens = tokenize(`${memory.description} ${memory.body}`)
+  let hits = 0
+  let total = 0
+  for (const token of query) {
+    if (token.length < MIN_TOKEN_LENGTH)
+      continue
+    total += 1
+    if (bodyTokens.has(token))
+      hits += 1
+  }
+  const bodyScore = total > 0 ? hits / total : 0
+
+  // A body-only match has to clear a higher bar. Tags are curated for retrieval;
+  // the body is not. In Chinese a single shared bigram is nearly always a
+  // coincidence across words: "知道啦" vs a body containing "不知道能干嘛"
+  // shares only 知/道, and "好的" vs "比较好" shares only 好/的. Requiring two
+  // separate hits removes that class of false positive. A one-word user query
+  // is still served, but through its tags, not the body.
+  // When a tag does match, the body is allowed to add on top of it.
+  if (tagScore > 0)
+    return Math.min(1, Math.max(tagScore, bodyScore))
+
+  if (hits < MIN_BODY_ONLY_HITS)
+    return 0
+  return bodyScore >= MIN_BODY_ONLY_SCORE ? bodyScore * BODY_ONLY_DISCOUNT : 0
+}
+
+/** Lowercase and strip punctuation, keeping the characters for phrase checks. */
+function normalizeForPhrase(value: string): string {
+  return value.toLocaleLowerCase('zh-CN').replace(PUNCTUATION, '')
 }
 
 /**
@@ -331,7 +434,8 @@ export class SqliteMemoryStore implements MemoryStore {
   async search(query: MemorySearchQuery): Promise<ScoredMemory[]> {
     await this.readyPromise
     const now = query.now ?? Date.now()
-    const queryTokens = tokenize(query.text ?? '')
+    const queryText = query.text ?? ''
+    const queryTokens = tokenize(queryText)
     const memories = (await this.list({
       status: 'active',
       ...(query.types ? { types: query.types } : {}),
@@ -342,7 +446,7 @@ export class SqliteMemoryStore implements MemoryStore {
     ))
 
     const scored = memories.map((memory) => {
-      const relevance = relevanceOf(queryTokens, memory)
+      const relevance = relevanceOf(queryText, queryTokens, memory)
       const freshness = freshnessOf(memory, now)
       const levelWeight = [0.05, 0.15, 0.3, 0.5][memory.level] ?? 0.3
       const score = relevance * 0.45

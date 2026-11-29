@@ -164,12 +164,13 @@ describe('SqliteMemoryStore', () => {
       level: 2,
       description: '今天下午去法院',
       body: '用户今天下午要去法院提交资料。',
+      tags: ['法院', '提交资料'],
       importance: 0.6,
       stability: 60,
     })
 
     for (let index = 0; index < 120; index += 1)
-      await store.search({ text: '法院', limit: 5 })
+      await store.search({ text: '法院那边怎么样了', limit: 5 })
 
     const reinforced = await store.read(event.id)
     expect(reinforced?.accessCount).toBe(120)
@@ -231,5 +232,111 @@ describe('SqliteMemoryStore', () => {
     databases.push(reopenedDb)
     const reopenedStore = new SqliteMemoryStore(reopenedDb, { legacyJsonPath: legacyPath })
     expect(await reopenedStore.list()).toHaveLength(0)
+  })
+})
+
+describe('retrieval relevance', () => {
+  /**
+   * These cases come from real messages in data/memory.db. A word-list match
+   * returned "收拾出租屋" for "你在干嘛" and "去法院咨询" for "要花钱，感觉没必要",
+   * because Chinese bigrams collide across unrelated words. Tags are curated for
+   * retrieval, so they carry the match; the body alone has to clear a higher bar.
+   */
+  async function seed() {
+    const { store } = await createStore()
+    const rows: Array<[Parameters<typeof store.write>[0], string]> = [
+      [{
+        type: 'event',
+        level: 2,
+        description: '用户打算收拾出租屋的东西回老家',
+        body: '用户打算收拾出租屋的东西回老家。',
+        tags: ['回老家', '出租屋', '搬迁'],
+        importance: 0.6,
+      }, 'move'],
+      [{
+        type: 'preference',
+        level: 2,
+        description: '用户整理物品时倾向把一年用不了一次的东西果断扔掉',
+        body: '用户整理物品时倾向扔掉没用的东西。',
+        tags: ['整理', '断舍离', '生活习惯'],
+        importance: 0.6,
+      }, 'tidy'],
+      [{
+        type: 'event',
+        level: 2,
+        description: '法院告知现在都是网上立案，需改为线上提交资料',
+        body: '法院告知现在都是网上立案。',
+        tags: ['法院', '网上立案', '提交资料'],
+        importance: 0.6,
+      }, 'court'],
+      [{
+        type: 'event',
+        level: 2,
+        description: '用户决定先去了解人社局AI训练师培训',
+        body: '用户打算参加培训。',
+        tags: ['培训', 'AI训练师', '人社局', '计划'],
+        importance: 0.6,
+      }, 'train'],
+      [{
+        type: 'event',
+        level: 2,
+        description: '用户打算将助手部署到VPS上',
+        body: '用户打算部署到 VPS。',
+        tags: ['部署', 'VPS', '技术计划'],
+        importance: 0.6,
+      }, 'vps'],
+    ]
+    const ids: Record<string, string> = {}
+    for (const [input, key] of rows)
+      ids[key] = (await store.write(input)).id
+    return { store, ids }
+  }
+
+  it('finds a memory by the words a person would actually use', async () => {
+    const { store, ids } = await seed()
+
+    const byTag = await store.search({ text: '培训的事定了没', limit: 5 })
+    expect(byTag[0]?.memory.id).toBe(ids.train)
+
+    const byPhrase = await store.search({ text: '回老家的事', limit: 5 })
+    expect(byPhrase[0]?.memory.id).toBe(ids.move)
+
+    const byName = await store.search({ text: '部署到服务器上', limit: 5 })
+    expect(byName[0]?.memory.id).toBe(ids.vps)
+  })
+
+  it('does not return a memory just because a bigram collides', async () => {
+    const { store } = await seed()
+
+    // 东西 collides with 收拾东西, 干嘛 with nothing meaningful.
+    expect(await store.search({ text: '想喝点东西', limit: 5 })).toHaveLength(0)
+    expect(await store.search({ text: '你在干嘛', limit: 5 })).toHaveLength(0)
+    expect(await store.search({ text: '要花钱，感觉没必要', limit: 5 })).toHaveLength(0)
+    expect(await store.search({ text: '晚安', limit: 5 })).toHaveLength(0)
+  })
+
+  it('needs more than one shared word to match on the body alone', async () => {
+    const { store } = await createStore()
+    // "不知道能干嘛" is the real body of a memory the user has; "知道啦" shares
+    // exactly one bigram with it and used to surface that memory at 0.40.
+    const row = await store.write({
+      type: 'event',
+      level: 2,
+      description: '用户打算收拾出租屋的东西回老家',
+      body: '用户表示“不知道能干嘛”，打算收拾出租屋里的东西回老家。',
+      tags: ['回老家', '出租屋', '搬迁'],
+      importance: 0.6,
+    })
+
+    expect(await store.search({ text: '知道啦', limit: 5 })).toHaveLength(0)
+    // A question with two real content words still finds it.
+    const real = await store.search({ text: '什么时候回老家', limit: 5 })
+    expect(real.some(item => item.memory.id === row.id)).toBe(true)
+  })
+
+  it('still answers a real question about a tagged topic', async () => {
+    const { store, ids } = await seed()
+    const results = await store.search({ text: '法院那边怎么样了', limit: 5 })
+    expect(results[0]?.memory.id).toBe(ids.court)
   })
 })
