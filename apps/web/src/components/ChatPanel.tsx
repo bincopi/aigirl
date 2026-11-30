@@ -10,6 +10,7 @@ import {
   VolumeX,
 } from 'lucide-react'
 
+import { unlockAudioPlayback } from '../lib/server-speech'
 import { useChatStore } from '../store/useChatStore'
 import { useHealthStore } from '../store/useHealthStore'
 import { useSettingsStore } from '../store/useSettingsStore'
@@ -127,6 +128,9 @@ export function ChatPanel() {
     const text = draft.trim()
     if (!text || streaming || !configured)
       return
+    // Sending is a user gesture. Use it to unlock audio playback so the reply's
+    // first sentence is allowed to start on iOS without a second tap.
+    unlockAudioPlayback()
     setDraft('')
     await send(text)
   }

@@ -13,6 +13,7 @@ import { MemoryExtractor } from './memory/extractor'
 import { SqliteMemoryStore } from './memory/sqlite-store'
 import { SqliteRelationshipStore } from './relationship/sqlite-store'
 import { LifeEngine } from './life/engine'
+import { SpeechService } from './speech/service'
 
 import type { CompactResponse, ConversationContext } from '@aigirl/shared'
 import type { ContextCompactorLike } from './context/compactor'
@@ -52,6 +53,20 @@ function createTestExtractor(): MemoryExtractor {
   } as unknown as MemoryExtractor
 }
 
+/**
+ * Tests never reach the network, so speech is pointed at Edge with no Azure
+ * credentials. Nothing in the suite synthesizes; the health endpoint only
+ * reads the availability flag.
+ */
+function createTestSpeech() {
+  return new SpeechService({
+    provider: 'edge',
+    defaultVoice: 'zh-CN-XiaoxiaoNeural',
+    azureKey: undefined,
+    azureRegion: undefined,
+  })
+}
+
 async function createTestApp(compactor: ContextCompactorLike = createTestCompactor()) {
   const directory = await mkdtemp(join(tmpdir(), 'aigirl-app-'))
   temporaryDirectories.push(directory)
@@ -74,6 +89,7 @@ async function createTestApp(compactor: ContextCompactorLike = createTestCompact
     conversationStore,
     memoryExtractor: createTestExtractor(),
     relationshipStore,
+    speech: createTestSpeech(),
     lifeEngine,
   })
   return { app, memoryStore, conversationStore, relationshipStore, lifeEngine, database }
@@ -167,12 +183,31 @@ describe('api', () => {
     expect(afterBody.entries).toHaveLength(0)
   })
 
-  it('keeps reserved endpoints explicit', async () => {
+  it('keeps the realtime endpoint explicitly reserved', async () => {
     const { app } = await createTestApp()
-    const tts = await app.request('/api/v1/tts', { method: 'POST' })
     const realtime = await app.request('/api/v1/realtime')
-    expect(tts.status).toBe(501)
     expect(realtime.status).toBe(501)
+  })
+
+  it('rejects a TTS request without text instead of synthesizing', async () => {
+    const { app } = await createTestApp()
+    const missing = await app.request('/api/v1/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '' }),
+    })
+    expect(missing.status).toBe(400)
+
+    // A voice the Edge channel does not carry has to fail before any socket is
+    // opened — otherwise it would look like a slow, truncated reply.
+    const unknownVoice = await app.request('/api/v1/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '你好', voice: 'zh-CN-XiaoyanNeural' }),
+    })
+    expect(unknownVoice.status).toBe(400)
+    const body = await unknownVoice.json() as { error: { code: string } }
+    expect(body.error.code).toBe('VOICE_NOT_AVAILABLE')
   })
 
   it('returns a compacted context through the manual endpoint', async () => {
@@ -254,6 +289,7 @@ describe('api', () => {
       conversationStore,
       memoryExtractor: createTestExtractor(),
       relationshipStore,
+      speech: createTestSpeech(),
       lifeEngine,
     })
 
@@ -312,6 +348,7 @@ describe('truncated replies', () => {
         },
       } as unknown as MemoryExtractor,
       relationshipStore,
+      speech: createTestSpeech(),
       lifeEngine,
     })
 
@@ -411,6 +448,7 @@ describe('share queue in a chat turn', () => {
         conversationStore,
         memoryExtractor: createTestExtractor(),
         relationshipStore,
+        speech: createTestSpeech(),
         lifeEngine,
       })
 
@@ -472,6 +510,7 @@ describe('writing to her while she sleeps', () => {
         conversationStore,
         memoryExtractor: createTestExtractor(),
         relationshipStore,
+        speech: createTestSpeech(),
         lifeEngine,
       })
 
@@ -533,6 +572,7 @@ describe('writing to her while she sleeps', () => {
         conversationStore,
         memoryExtractor: createTestExtractor(),
         relationshipStore,
+        speech: createTestSpeech(),
         lifeEngine,
       })
 
@@ -606,6 +646,7 @@ describe('context budget in a chat turn', () => {
       conversationStore,
       memoryExtractor: createTestExtractor(),
       relationshipStore: new SqliteRelationshipStore(database),
+      speech: createTestSpeech(),
       lifeEngine: new LifeEngine(database, 'mai'),
     })
 

@@ -4,8 +4,9 @@ import { character } from '../character'
 import { env } from '../env'
 
 import type { HealthResponse, MemoryStore } from '@aigirl/shared'
+import type { SpeechService } from '../speech/service'
 
-export function createSystemRoute(memoryStore: MemoryStore) {
+export function createSystemRoute(memoryStore: MemoryStore, speech: SpeechService) {
   const route = new Hono()
 
   route.get('/health', async (c) => {
@@ -21,7 +22,7 @@ export function createSystemRoute(memoryStore: MemoryStore) {
       capabilities: {
         chat: Boolean(env.OPENAI_API_KEY),
         browserTts: true,
-        serverTts: false,
+        serverTts: speech.serverTts,
         realtimeVoice: false,
         // Live2D is rendered in the browser, so the server cannot know whether
         // it is available. The client probes WebGL/Cubism and shows the real
@@ -46,23 +47,14 @@ export function createSystemRoute(memoryStore: MemoryStore) {
         baseUrl: env.OPENAI_BASE_URL,
         model: env.OPENAI_MODEL,
       },
+      speech: {
+        provider: speech.active.id,
+        defaultVoice: speech.defaultVoice,
+      },
       memoryCount: stats.active,
       candidateCount: stats.candidates,
     }
     return c.json(response)
-  })
-
-  route.post('/tts', (c) => {
-    return c.json({
-      error: {
-        code: 'NOT_IMPLEMENTED',
-        message: '服务端 TTS 接口已预留，当前版本使用浏览器语音。',
-      },
-      reservedFor: 'v0.2',
-      capabilities: {
-        streaming: false,
-      },
-    }, 501)
   })
 
   route.get('/realtime', (c) => {

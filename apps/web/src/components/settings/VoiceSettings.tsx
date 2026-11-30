@@ -1,12 +1,20 @@
 import { useState } from 'react'
 import { Play, Square } from 'lucide-react'
 
-import { isSpeechSupported, speakText, stopSpeaking } from '../../lib/tts'
+import { speakReply, stopReplySpeech } from '../../lib/speech'
+import { unlockAudioPlayback } from '../../lib/server-speech'
+import { isSpeechSupported } from '../../lib/tts'
+import { useServerVoices } from '../../lib/useServerVoices'
 import { useVoices } from '../../lib/useVoices'
+import { useHealthStore } from '../../store/useHealthStore'
 import { useSettingsStore } from '../../store/useSettingsStore'
 
 export function VoiceSettings() {
-  const voices = useVoices()
+  const browserVoices = useVoices()
+  const health = useHealthStore(state => state.health)
+  const serverSpeech = health?.capabilities.serverTts ?? false
+  const serverState = useServerVoices(serverSpeech)
+
   const autoSpeak = useSettingsStore(state => state.autoSpeak)
   const setAutoSpeak = useSettingsStore(state => state.setAutoSpeak)
   const voiceURI = useSettingsStore(state => state.voiceURI)
@@ -15,13 +23,29 @@ export function VoiceSettings() {
   const setRate = useSettingsStore(state => state.setRate)
   const pitch = useSettingsStore(state => state.pitch)
   const setPitch = useSettingsStore(state => state.setPitch)
+  const speechEngine = useSettingsStore(state => state.speechEngine)
+  const setSpeechEngine = useSettingsStore(state => state.setSpeechEngine)
+  const serverVoice = useSettingsStore(state => state.serverVoice)
+  const setServerVoice = useSettingsStore(state => state.setServerVoice)
+
   const [testError, setTestError] = useState<string | null>(null)
   const supported = isSpeechSupported()
 
+  // Server speech is the default, but a build served without speech (or a
+  // server started before a key was set) has to be honest about it and use the
+  // browser instead of offering a choice that silently does nothing.
+  const usingServer = speechEngine === 'server' && serverSpeech
+  const providerLabel = serverState.provider === 'azure' ? 'Azure' : 'Edge'
+
   function testVoice() {
     setTestError(null)
-    void speakText('……这样，能听清吗？', {
+    // Clicking "试听" is a user gesture, which is also what iOS needs before any
+    // later autoplay will be allowed.
+    unlockAudioPlayback()
+    void speakReply('……这样，能听清吗？', {
+      engine: speechEngine,
       voiceURI,
+      serverVoice,
       rate,
       pitch,
       onError: setTestError,
@@ -32,10 +56,14 @@ export function VoiceSettings() {
     <section className="settings-section">
       <div className="settings-section-head">
         <h3>语音</h3>
-        <p>第一版使用浏览器自带语音，之后可以替换成服务端 TTS。</p>
+        <p>
+          {serverSpeech
+            ? `回复由服务端合成（${providerLabel}），手机上也是同一个声音。`
+            : '服务端语音未配置，使用浏览器自带的中文语音。'}
+        </p>
       </div>
 
-      {!supported && (
+      {!supported && !serverSpeech && (
         <div className="inline-banner is-warning">
           当前浏览器不支持 SpeechSynthesis，文字聊天仍然可以正常使用。
         </div>
@@ -46,7 +74,7 @@ export function VoiceSettings() {
         className={`toggle-row ${autoSpeak ? 'is-on' : ''}`}
         onClick={() => {
           if (autoSpeak)
-            stopSpeaking()
+            stopReplySpeech()
           setAutoSpeak(!autoSpeak)
         }}
         aria-pressed={autoSpeak}
@@ -58,18 +86,69 @@ export function VoiceSettings() {
         <i aria-hidden="true" />
       </button>
 
-      <label className="field">
-        <span>音色</span>
-        <select value={voiceURI} onChange={event => setVoiceURI(event.target.value)} disabled={!supported}>
-          <option value="">自动选择中文音色</option>
-          {voices.map(voice => (
-            <option key={voice.voiceURI} value={voice.voiceURI}>
-              {voice.name} · {voice.lang}
-            </option>
-          ))}
-        </select>
-        <small>列表来自当前浏览器和操作系统，不同设备会有差异。</small>
-      </label>
+      {serverSpeech && (
+        <label className="field">
+          <span>音色来源</span>
+          <select
+            value={speechEngine}
+            onChange={(event) => {
+              stopReplySpeech()
+              setSpeechEngine(event.target.value === 'browser' ? 'browser' : 'server')
+            }}
+          >
+            <option value="server">服务端合成（推荐，各设备一致）</option>
+            <option value="browser">浏览器语音（跟随系统）</option>
+          </select>
+          <small>服务端不可用时会自动退回浏览器语音。</small>
+        </label>
+      )}
+
+      {usingServer && (
+        <label className="field">
+          <span>服务端音色</span>
+          <select
+            value={serverVoice || serverState.defaultVoice || ''}
+            onChange={(event) => {
+              stopReplySpeech()
+              setServerVoice(event.target.value)
+            }}
+            disabled={serverState.loading}
+          >
+            {serverState.loading && <option value="">正在读取音色…</option>}
+            {!serverState.loading && serverState.voices.length === 0 && (
+              <option value="">没有可用音色</option>
+            )}
+            {serverState.voices.map(voice => (
+              <option key={`${voice.provider}:${voice.id}`} value={voice.id}>
+                {voice.label} · {voice.id}
+              </option>
+            ))}
+          </select>
+          <small>
+            {serverState.unavailableReason
+              ? serverState.unavailableReason
+              : `共 ${serverState.voices.length} 个音色，来自 ${providerLabel}。`}
+            {serverState.provider === 'edge' && serverState.voices.length > 0 && (
+              <>想要晓颜、晓悠这类 Azure 音色，在服务器填 Azure 语音的 key 后重启。</>
+            )}
+          </small>
+        </label>
+      )}
+
+      {!usingServer && supported && (
+        <label className="field">
+          <span>浏览器音色</span>
+          <select value={voiceURI} onChange={event => setVoiceURI(event.target.value)}>
+            <option value="">自动选择中文音色</option>
+            {browserVoices.map(voice => (
+              <option key={voice.voiceURI} value={voice.voiceURI}>
+                {voice.name} · {voice.lang}
+              </option>
+            ))}
+          </select>
+          <small>列表来自当前浏览器和操作系统，不同设备会有差异。</small>
+        </label>
+      )}
 
       <label className="field">
         <span>语速 <b>{rate.toFixed(2)}</b></span>
@@ -80,7 +159,6 @@ export function VoiceSettings() {
           step="0.05"
           value={rate}
           onChange={event => setRate(Number(event.target.value))}
-          disabled={!supported}
         />
       </label>
 
@@ -93,25 +171,37 @@ export function VoiceSettings() {
           step="0.02"
           value={pitch}
           onChange={event => setPitch(Number(event.target.value))}
-          disabled={!supported}
         />
       </label>
 
       {testError && <div className="inline-banner is-error">{testError}</div>}
 
       <div className="button-row">
-        <button type="button" className="outline-button" onClick={testVoice} disabled={!supported}>
+        <button type="button" className="outline-button" onClick={testVoice}>
           <Play size={15} />
           试听
         </button>
-        <button type="button" className="outline-button" onClick={stopSpeaking} disabled={!supported}>
+        <button type="button" className="outline-button" onClick={stopReplySpeech}>
           <Square size={14} />
           停止
         </button>
       </div>
 
       <div className="settings-note">
-        服务端 TTS 接口已经预留在 `POST /api/v1/tts`。接入更自然的声音时，聊天和表情流程不需要改。
+        {serverSpeech
+          ? (
+              <>
+                服务端用 <code>POST /api/v1/tts</code> 逐句合成，第一句大约一秒出声。Edge 免费；
+                要用 Azure 音色（晓颜、晓悠等），在根目录 <code>.env</code> 填
+                {' '}<code>AZURE_SPEECH_KEY</code> 和 <code>AZURE_SPEECH_REGION</code>。
+              </>
+            )
+          : (
+              <>
+                设置 <code>AZURE_SPEECH_KEY</code> 后可以用 Azure 的音色；
+                不填则使用免费的 Edge 音色（晓晓、晓伊）。
+              </>
+            )}
       </div>
     </section>
   )

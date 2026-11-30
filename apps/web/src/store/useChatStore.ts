@@ -8,7 +8,7 @@ import { compactContext, streamChat } from '../lib/api'
 import { localConversationStore, recoverConversationFromServer } from '../lib/conversation'
 import { localConversationContextStore } from '../lib/conversation-context'
 import { getOrCreateConversationId, resetConversationId, setConversationId } from '../lib/conversation-id'
-import { speakText, stopSpeaking } from '../lib/tts'
+import { speakReply, stopReplySpeech } from '../lib/speech'
 import { useMemoryStore } from './useMemoryStore'
 import { useRelationshipStore } from './useRelationshipStore'
 import { useSettingsStore } from './useSettingsStore'
@@ -331,8 +331,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       setTimeout(() => { void useRelationshipStore.getState().load() }, 4500)
       if (settings.autoSpeak && !asleep) {
         set({ speaking: true })
-        void speakText(assistantContent, {
+        void speakReply(assistantContent, {
+          engine: settings.speechEngine,
           voiceURI: settings.voiceURI,
+          serverVoice: settings.serverVoice,
           rate: settings.rate,
           pitch: settings.pitch,
           onEnd: () => set({ speaking: false }),
@@ -345,12 +347,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   stop() {
     abortController?.abort()
     abortController = null
-    stopSpeaking()
+    stopReplySpeech()
     set({ streaming: false, speaking: false, toolStatus: null })
   },
 
   stopSpeech() {
-    stopSpeaking()
+    stopReplySpeech()
     set({ speaking: false })
   },
 
@@ -417,7 +419,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   async clear() {
     abortController?.abort()
     abortController = null
-    stopSpeaking()
+    stopReplySpeech()
     const messages = initialMessages()
     const conversationId = resetConversationId()
     set({

@@ -189,13 +189,25 @@ docs              架构与路线图
 - `GET /api/v1/memory/stats`：读取记忆统计
 - `GET /api/v1/conversation`：读取服务端保存的最近会话，浏览器本地记录丢失时用于恢复
 - `GET /api/v1/relationship`：读取好感度、关系阶段和最近一次变化
-- `GET /api/v1/health`：返回压缩预算、目标、保留条数和摘要模型
+- `GET /api/v1/health`：返回压缩预算、目标、保留条数、摘要模型和当前语音提供方
+- `GET /api/v1/tts/voices`：返回服务器实际能合成的音色列表
+- `POST /api/v1/tts`：逐句合成语音，返回 `audio/mpeg`
+
+## 语音
+
+回复默认由服务端合成，按句逐个请求：第一句大约一秒出声，后面的在播放时预取。
+
+- **Edge**（默认，免账号）：晓晓、晓伊、小北、小妮、粤语、台湾，以及云希、云扬两个男声。
+  这是 Edge 朗读接口实际开放的范围。
+- **Azure**（可选，需要订阅）：`AZURE_SPEECH_KEY` + `AZURE_SPEECH_REGION` 填好后自动启用，
+  能用到晓颜、晓悠等完整中文音色，以及 `gentle` 之类的语体。
+- 服务端不可用时自动退回浏览器自带的 `SpeechSynthesis`，不会变成"她不说话了"。
+
+切换和试听在 设置 → 语音。
 
 ## 已预留的扩展点
 
-- `POST /api/v1/tts`：服务端 TTS，当前返回 501
 - `GET /api/v1/realtime`：实时语音 WebSocket 入口，当前返回 501
-- `SpeechProvider`：浏览器 TTS 的可替换接口
 - `RealtimeVoiceAdapter`：App 阶段实时语音适配器
 - `AvatarRenderer`：Live2D、VRM、Spine 的统一接口
 - `ConversationStore`：本地、服务端或云同步会话的统一接口
@@ -203,3 +215,4 @@ docs              架构与路线图
 更详细的设计见 `docs/architecture.md` 和 `docs/roadmap.md`。
 开发过程见 `docs/development-flow.md`。
 记忆系统细节见 `docs/memory-system.md`。
+手机上怎么打开见 `docs/mobile.md`。

@@ -5,6 +5,12 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    // Reachable from a phone on the same network while developing. The tunnel
+    // setup in docs/mobile.md uses `--host`, and Vite blocks unknown Host
+    // headers by default (DNS-rebinding guard), which would make the tunnel
+    // answer 403.
+    host: true,
+    allowedHosts: true,
     proxy: {
       '/api': {
         target: 'http://localhost:8787',

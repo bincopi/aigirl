@@ -235,6 +235,32 @@ export interface PublicModelConfig {
   model: string
 }
 
+export interface SpeechRuntimeConfig {
+  /** Provider the server will actually use this run. */
+  provider: 'edge' | 'azure'
+  /** Voice used when a request does not name one. */
+  defaultVoice: string
+}
+
+export type SpeechProviderId = 'edge' | 'azure'
+
+export interface SpeechVoice {
+  /** Provider-specific voice id, e.g. `zh-CN-XiaoxiaoNeural`. */
+  id: string
+  label: string
+  locale: string
+  gender: 'female' | 'male' | 'unknown'
+  /** Voice styles the provider advertises for this voice, if any. */
+  styles: string[]
+  provider: SpeechProviderId
+}
+
+export interface TtsVoicesResponse {
+  defaultVoice: string
+  activeProvider: SpeechProviderId
+  voices: SpeechVoice[]
+}
+
 export interface HealthResponse {
   ok: boolean
   character: {
@@ -246,6 +272,7 @@ export interface HealthResponse {
   capabilities: RuntimeCapabilities
   context: ContextRuntimeConfig
   model: PublicModelConfig
+  speech: SpeechRuntimeConfig
   memoryCount: number
   candidateCount: number
 }

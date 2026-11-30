@@ -25,6 +25,42 @@ const envSchema = z.object({
   MEMORY_EXTRACTION_ENABLED: z.string().trim().default('true').transform(value => value !== 'false'),
   MEMORY_EXTRACTION_MODEL: z.string().trim().optional(),
   MEMORY_EXTRACTION_MAX_CANDIDATES: z.coerce.number().int().min(1).max(3).default(3),
+
+  /*
+   * Speech synthesis.
+   *
+   * Two providers share one route. Edge needs no account and is the default;
+   * Azure is opted into by supplying a key and region. A key without a region
+   * is a configuration mistake, so the schema rejects it rather than silently
+   * falling back to Edge and leaving the user wondering where 晓颜 went.
+   */
+  TTS_PROVIDER: z.enum(['auto', 'edge', 'azure']).default('auto'),
+  TTS_VOICE: z.string().trim().default('zh-CN-XiaoxiaoNeural'),
+  // Azure voice styles (e.g. "gentle", "affectionate") only apply to voices
+  // that advertise them; blank means plain synthesis.
+  TTS_STYLE: z.string().trim().default(''),
+  // An empty value in .env must read as "not configured", not as "".
+  AZURE_SPEECH_KEY: z.string().trim().optional().transform(value => value || undefined),
+  AZURE_SPEECH_REGION: z.string().trim().optional().transform(value => value || undefined),
+  // Optional extra dir with a built SPA. The server also serves
+  // apps/web/dist when it exists, because on a phone the page has to come from
+  // the same origin as /api to work without CORS.
+  WEB_DIST_DIR: z.string().trim().optional().transform(value => value || undefined),
+}).superRefine((value, ctx) => {
+  if (value.AZURE_SPEECH_KEY && !value.AZURE_SPEECH_REGION) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['AZURE_SPEECH_REGION'],
+      message: 'AZURE_SPEECH_KEY 需要一个 AZURE_SPEECH_REGION（例如 eastasia）',
+    })
+  }
+  if (value.AZURE_SPEECH_REGION && !value.AZURE_SPEECH_KEY) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['AZURE_SPEECH_KEY'],
+      message: 'AZURE_SPEECH_REGION 设置了但没有 AZURE_SPEECH_KEY',
+    })
+  }
 })
 
 export const env = envSchema.parse(process.env)

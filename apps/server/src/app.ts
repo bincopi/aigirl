@@ -7,6 +7,7 @@ import { createCompactRoute } from './routes/compact'
 import { createConversationRoute } from './routes/conversation'
 import { createMemoryRoute } from './routes/memory'
 import { createRelationshipRoute } from './routes/relationship'
+import { createSpeechRoute } from './routes/speech'
 import { createSystemRoute } from './routes/system'
 import { createLifeRoute } from './routes/life'
 
@@ -16,6 +17,7 @@ import type { ContextCompactorLike } from './context/compactor'
 import type { SqliteConversationStore } from './conversation/sqlite-store'
 import type { MemoryExtractor } from './memory/extractor'
 import type { SqliteRelationshipStore } from './relationship/sqlite-store'
+import type { SpeechService } from './speech/service'
 import type { LifeEngine } from './life/engine'
 
 export function createApp(input: {
@@ -25,6 +27,7 @@ export function createApp(input: {
   conversationStore: SqliteConversationStore
   memoryExtractor: MemoryExtractor
   relationshipStore: SqliteRelationshipStore
+  speech: SpeechService
   lifeEngine: LifeEngine
 }) {
   const app = new Hono()
@@ -36,12 +39,13 @@ export function createApp(input: {
     allowHeaders: ['Content-Type'],
   }))
 
-  app.route('/api/v1', createSystemRoute(input.memoryStore))
+  app.route('/api/v1', createSystemRoute(input.memoryStore, input.speech))
   app.route('/api/v1/memory', createMemoryRoute(input.memoryStore))
   app.route('/api/v1/relationship', createRelationshipRoute(input.relationshipStore))
   app.route('/api/v1/compact', createCompactRoute(input.memoryStore, input.compactor))
   app.route('/api/v1/conversation', createConversationRoute(input.conversationStore))
   app.route('/api/v1/life', createLifeRoute(input.lifeEngine))
+  app.route('/api/v1', createSpeechRoute(input.speech))
   app.route('/api/v1/chat', createChatRoute(
     input.runtime,
     input.memoryStore,

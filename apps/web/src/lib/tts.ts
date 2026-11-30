@@ -1,3 +1,5 @@
+import { splitForSpeech } from './speech-split'
+
 let activeToken = 0
 
 export interface SpeakOptions {
@@ -23,47 +25,6 @@ export function stopSpeaking() {
   activeToken += 1
   if (isSpeechSupported())
     window.speechSynthesis.cancel()
-}
-
-function splitForSpeech(text: string): string[] {
-  const cleaned = text
-    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]/gu, '')
-    .replace(/[*_`#>~]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (!cleaned)
-    return []
-
-  const sentences = cleaned
-    .split(/(?<=[。！？!?…；;])\s*/u)
-    .map(part => part.trim())
-    .filter(Boolean)
-
-  const chunks: string[] = []
-  for (const sentence of sentences) {
-    if (sentence.length <= 180) {
-      chunks.push(sentence)
-      continue
-    }
-
-    let rest = sentence
-    while (rest.length > 180) {
-      const cut = Math.max(
-        rest.lastIndexOf('，', 180),
-        rest.lastIndexOf(',', 180),
-        rest.lastIndexOf('、', 180),
-        rest.lastIndexOf(' ', 180),
-      )
-      const index = cut > 40 ? cut + 1 : 180
-      chunks.push(rest.slice(0, index).trim())
-      rest = rest.slice(index).trim()
-    }
-    if (rest)
-      chunks.push(rest)
-  }
-
-  return chunks
 }
 
 function resolveVoice(voiceURI?: string) {

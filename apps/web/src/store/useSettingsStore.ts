@@ -11,6 +11,16 @@ interface SettingsState {
   userName: string
   autoCompact: boolean
   live2dModel: string
+  /**
+   * Where the voice comes from.
+   *
+   * `server` gives a consistent voice on every device and is the default once
+   * the server advertises it; `browser` keeps the old OS voice as an explicit
+   * choice and as the automatic fallback when the server cannot synthesize.
+   */
+  speechEngine: 'server' | 'browser'
+  /** Server voice id; empty means "whatever the server defaults to". */
+  serverVoice: string
   setAutoSpeak: (value: boolean) => void
   setVoiceURI: (value: string) => void
   setRate: (value: number) => void
@@ -20,6 +30,8 @@ interface SettingsState {
   setUserName: (value: string) => void
   setAutoCompact: (value: boolean) => void
   setLive2dModel: (value: string) => void
+  setSpeechEngine: (value: 'server' | 'browser') => void
+  setServerVoice: (value: string) => void
   reset: () => void
 }
 
@@ -33,6 +45,8 @@ const defaults = {
   userName: '',
   autoCompact: true,
   live2dModel: 'haru',
+  speechEngine: 'server' as const,
+  serverVoice: '',
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -48,6 +62,8 @@ export const useSettingsStore = create<SettingsState>()(
       setUserName: value => set({ userName: value }),
       setAutoCompact: value => set({ autoCompact: value }),
       setLive2dModel: value => set({ live2dModel: value }),
+      setSpeechEngine: value => set({ speechEngine: value }),
+      setServerVoice: value => set({ serverVoice: value }),
       reset: () => set(defaults),
     }),
     {
@@ -63,6 +79,8 @@ export const useSettingsStore = create<SettingsState>()(
         userName: state.userName,
         autoCompact: state.autoCompact,
         live2dModel: state.live2dModel,
+        speechEngine: state.speechEngine,
+        serverVoice: state.serverVoice,
       }),
     },
   ),
