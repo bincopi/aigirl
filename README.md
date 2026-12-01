@@ -1,9 +1,9 @@
 # Aigirl
 
-一个本地优先、可扩展的 AI 角色网页应用。默认角色是樱岛麻衣，包含：
+一个本地优先、可扩展的 AI 角色网页应用。包含：
 
 - OpenAI 兼容接口的真实流式聊天
-- 服务端逐句合成语音（Edge 免账号，可切 Azure），失败时回退浏览器朗读
+- 服务端逐句合成语音（Edge 免账号），失败时回退浏览器朗读
 - Live2D 角色（多模型切换）、表情与口型联动、随时间段变化的问候
 - 长期记忆与模型记忆工具：候选记忆、自然语言纠错、SQLite 记忆库
 - 长期对话自动上下文压缩
@@ -95,17 +95,12 @@ npm run start -w @aigirl/server
 ```dotenv
 OPENAI_API_KEY=你的_Google_AI_Studio_Key
 OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
-OPENAI_MODEL=gemini-3.5-flash-lite
+OPENAI_MODEL=gemini-4-hydrogen
 OPENAI_PROXY_URL=http://127.0.0.1:7890
 ```
 
 `OPENAI_PROXY_URL` 可选；国内网络直连 Google 失败时需要填本机代理地址。还要在
 网页设置 → 模型里清空“模型名称覆盖”，否则浏览器保存的旧模型名会覆盖 `.env`。
-
-`gemini-4-hydrogen` 在当前 OpenAI 兼容接口下会返回空内容，不建议用于聊天；
-`gemini-3.5-flash-lite` 已验证可以正常流式聊天。免费层有频率限制，且可能使用
-输入数据改进产品，敏感内容请谨慎。Google 对部分地区的出口 IP 返回
-`User location is not supported`，换代理节点即可。
 
 ## 角色
 
@@ -283,8 +278,6 @@ docs                架构、记忆系统、生活系统、手机部署
 
 - **Edge**（默认，免账号）：晓晓、晓伊、小北、小妮、粤语、台湾，以及云希、云扬两个男声。
   这是 Edge 朗读接口实际开放的范围。
-- **Azure**（可选，需要订阅）：`AZURE_SPEECH_KEY` + `AZURE_SPEECH_REGION` 填好后自动启用，
-  能用到晓颜、晓悠等完整中文音色，以及 `gentle` 之类的语体。
 - 服务端不可用时自动退回浏览器自带的 `SpeechSynthesis`，不会变成"她不说话了"。
 
 切换和试听在 设置 → 语音。
