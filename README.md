@@ -1,5 +1,8 @@
 # Aigirl
 
+[![CI](https://github.com/bincopi/aigirl/actions/workflows/ci.yml/badge.svg)](https://github.com/bincopi/aigirl/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 一个本地优先、可扩展的 AI 角色网页应用。包含：
 
 - OpenAI 兼容接口的真实流式聊天
@@ -31,6 +34,7 @@
 
 - **Node.js 24 或更高**。记忆库使用 `node:sqlite`，它在 Node 22 上仍是实验特性、
   需要额外启动参数，Node 24 起稳定。版本不符时启动会直接报找不到 `node:sqlite`。
+  仓库根目录有 `.nvmrc`，用 nvm 时执行 `nvm use` 即可。
 - npm 9+（随 Node 一起安装即可）。
 - 现代浏览器；Live2D 需要 WebGL。
 
