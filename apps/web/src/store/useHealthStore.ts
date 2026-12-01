@@ -26,7 +26,7 @@ export function characterFromHealth(health: HealthResponse): CharacterCard {
     greeting: health.character.greeting,
     systemPrompt: '',
     emotionSlots: EMOTIONS,
-    avatar: { kind: 'tachie', requiresTransparentImage: true },
+    avatar: { kind: 'tachie', requiresTransparentImage: health.character.hasArtwork },
     ...(health.character.hourlyGreetings ? { hourlyGreetings: health.character.hourlyGreetings } : {}),
     ...(health.character.suggestions ? { suggestions: health.character.suggestions } : {}),
     ...(health.character.stageGuide || health.character.stageLabels || health.character.stageNote

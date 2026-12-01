@@ -20,6 +20,7 @@ export function createSystemRoute(hub: CharacterHubLike) {
         nameEn: character.nameEn,
         tagline: character.tagline,
         greeting: character.greeting,
+        hasArtwork: character.avatar.requiresTransparentImage,
         ...(character.hourlyGreetings ? { hourlyGreetings: character.hourlyGreetings } : {}),
         ...(character.suggestions ? { suggestions: character.suggestions } : {}),
         ...(character.relationship?.guide ? { stageGuide: character.relationship.guide } : {}),

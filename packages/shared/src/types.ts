@@ -290,6 +290,8 @@ export interface HealthResponse {
     nameEn: string
     tagline: string
     greeting: string
+    /** Whether this card has matching art; without it the stage shows an initial. */
+    hasArtwork: boolean
     /** Time-of-day openers the card defines. */
     hourlyGreetings?: Partial<Record<'morning' | 'noon' | 'afternoon' | 'evening', string>>
     /** Opener chips for an empty transcript. */
