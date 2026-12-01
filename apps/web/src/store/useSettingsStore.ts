@@ -19,8 +19,11 @@ interface SettingsState {
    * choice and as the automatic fallback when the server cannot synthesize.
    */
   speechEngine: 'server' | 'browser'
-  /** Server voice id; empty means "whatever the server defaults to". */
-  serverVoice: string
+  /**
+   * Server voice per character id; a missing entry means "the server's default
+   * voice for this character".
+   */
+  serverVoices: Record<string, string>
   setAutoSpeak: (value: boolean) => void
   setVoiceURI: (value: string) => void
   setRate: (value: number) => void
@@ -31,7 +34,7 @@ interface SettingsState {
   setAutoCompact: (value: boolean) => void
   setLive2dModel: (value: string) => void
   setSpeechEngine: (value: 'server' | 'browser') => void
-  setServerVoice: (value: string) => void
+  setServerVoice: (characterId: string, value: string) => void
   reset: () => void
 }
 
@@ -46,7 +49,7 @@ const defaults = {
   autoCompact: true,
   live2dModel: 'haru',
   speechEngine: 'server' as const,
-  serverVoice: '',
+  serverVoices: {},
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -63,7 +66,11 @@ export const useSettingsStore = create<SettingsState>()(
       setAutoCompact: value => set({ autoCompact: value }),
       setLive2dModel: value => set({ live2dModel: value }),
       setSpeechEngine: value => set({ speechEngine: value }),
-      setServerVoice: value => set({ serverVoice: value }),
+      setServerVoice: (characterId, value) => set(state => ({
+        serverVoices: value
+          ? { ...state.serverVoices, [characterId]: value }
+          : Object.fromEntries(Object.entries(state.serverVoices).filter(([id]) => id !== characterId)),
+      })),
       reset: () => set(defaults),
     }),
     {
@@ -80,7 +87,7 @@ export const useSettingsStore = create<SettingsState>()(
         autoCompact: state.autoCompact,
         live2dModel: state.live2dModel,
         speechEngine: state.speechEngine,
-        serverVoice: state.serverVoice,
+        serverVoices: state.serverVoices,
       }),
     },
   ),

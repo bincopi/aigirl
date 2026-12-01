@@ -6,6 +6,7 @@ import { unlockAudioPlayback } from '../../lib/server-speech'
 import { isSpeechSupported } from '../../lib/tts'
 import { useServerVoices } from '../../lib/useServerVoices'
 import { useVoices } from '../../lib/useVoices'
+import { useChatStore } from '../../store/useChatStore'
 import { useHealthStore } from '../../store/useHealthStore'
 import { useSettingsStore } from '../../store/useSettingsStore'
 
@@ -25,7 +26,9 @@ export function VoiceSettings() {
   const setPitch = useSettingsStore(state => state.setPitch)
   const speechEngine = useSettingsStore(state => state.speechEngine)
   const setSpeechEngine = useSettingsStore(state => state.setSpeechEngine)
-  const serverVoice = useSettingsStore(state => state.serverVoice)
+  const character = useChatStore(state => state.character)
+  const serverVoices = useSettingsStore(state => state.serverVoices)
+  const serverVoice = serverVoices[character.id] ?? ''
   const setServerVoice = useSettingsStore(state => state.setServerVoice)
 
   const [testError, setTestError] = useState<string | null>(null)
@@ -110,7 +113,7 @@ export function VoiceSettings() {
             value={serverVoice || serverState.defaultVoice || ''}
             onChange={(event) => {
               stopReplySpeech()
-              setServerVoice(event.target.value)
+              setServerVoice(character.id, event.target.value)
             }}
             disabled={serverState.loading}
           >

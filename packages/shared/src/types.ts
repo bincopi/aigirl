@@ -261,13 +261,45 @@ export interface TtsVoicesResponse {
   voices: SpeechVoice[]
 }
 
+/**
+ * One entry of the character picker.
+ *
+ * Only what the picker needs: the full card (including the whole system prompt)
+ * stays on the server, the browser never has a reason to hold it.
+ */
+export interface CharacterSummary {
+  id: string
+  name: string
+  nameEn: string
+  tagline: string
+  /** Whether the stage has matching transparent art / Live2D. */
+  hasArtwork: boolean
+}
+
+export interface CharacterListResponse {
+  characters: CharacterSummary[]
+  /** Card this server starts with when a request names none. */
+  defaultId: string
+}
+
 export interface HealthResponse {
   ok: boolean
   character: {
     id: string
     name: string
+    nameEn: string
     tagline: string
     greeting: string
+    /** Time-of-day openers the card defines. */
+    hourlyGreetings?: Partial<Record<'morning' | 'noon' | 'afternoon' | 'evening', string>>
+    /** Opener chips for an empty transcript. */
+    suggestions?: string[]
+    /** Per-stage one-line descriptions for the settings panel. */
+    stageGuide?: Partial<Record<'distant' | 'familiar' | 'close' | 'lover' | 'devoted', string>>
+    /** Per-stage label overrides (e.g. "恋人" renamed for a particular card). */
+    stageLabels?: Partial<Record<'distant' | 'familiar' | 'close' | 'lover' | 'devoted', string>>
+    /** Closing rules shown under the stage list. */
+    stageNote?: string
   }
   capabilities: RuntimeCapabilities
   context: ContextRuntimeConfig
@@ -275,4 +307,13 @@ export interface HealthResponse {
   speech: SpeechRuntimeConfig
   memoryCount: number
   candidateCount: number
+  /**
+   * Which character this response is about, and which one the server uses when
+   * a request names none. The page needs both to decide whether a stale stored
+   * id should be dropped.
+   */
+  characters: {
+    defaultId: string
+    available: string[]
+  }
 }

@@ -8,10 +8,10 @@ import { dateKey, formatClock, relativeDayLabel } from './time'
  * Deliberately not a model turn and not her voice: pretending to be her half
  * awake is worse than an honest "she's asleep, she'll see this in the morning".
  */
-export function formatSleepReply(wakeAt: number | undefined): string {
+export function formatSleepReply(wakeAt: number | undefined, name = '麻衣'): string {
   if (!wakeAt)
-    return '（麻衣已经睡了。消息留着了，她醒来会看到。）'
-  return `（麻衣已经睡了，大概 ${formatClock(wakeAt)} 醒。消息留着了，她起来会看到。）`
+    return `（${name}已经睡了。消息留着了，她醒来会看到。）`
+  return `（${name}已经睡了，大概 ${formatClock(wakeAt)} 醒。消息留着了，她起来会看到。）`
 }
 
 /**

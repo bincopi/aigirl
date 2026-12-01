@@ -214,7 +214,10 @@ describe('time and place grounding', () => {
     expect(ready).toContain('还没到真正在路上')
 
     const out = formatGapToNext(now, new Date('2026-11-27T18:20:00+08:00').getTime())
-    expect(out).toContain('也可以先出门在路上')
+    // The gap hint must not invite "I'm on the way"; the prompt bans that
+    // everywhere else and a hint would win.
+    expect(out).toContain('早点出门')
+    expect(out).not.toContain('在路上（')
 
     expect(formatGapToNext(now, undefined)).toContain('不需要出门')
   })

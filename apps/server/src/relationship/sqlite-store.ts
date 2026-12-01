@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-import type { RelationshipSnapshot } from '@aigirl/shared'
+import type { RelationshipSnapshot, RelationshipStage } from '@aigirl/shared'
 import { clampAffinity, relationshipStageForAffinity, relationshipStageLabel } from '@aigirl/shared'
 
 interface StoredRelationship {
@@ -14,6 +14,13 @@ interface StoredRelationship {
 
 const DEFAULT_AFFINITY = 55
 
+export interface RelationshipStoreOptions {
+  /** Starting affinity for a character that has no stored state yet. */
+  initialAffinity?: number | undefined
+  /** Card-specific stage labels; anything missing keeps the shared wording. */
+  labels?: Partial<Record<RelationshipStage, string>> | undefined
+}
+
 function chinaDateKey(now: number): string {
   return new Intl.DateTimeFormat('en-CA', {
     year: 'numeric',
@@ -23,9 +30,9 @@ function chinaDateKey(now: number): string {
   }).format(new Date(now))
 }
 
-function defaultState(now: number): StoredRelationship {
+function defaultState(now: number, initialAffinity = DEFAULT_AFFINITY): StoredRelationship {
   return {
-    affinity: DEFAULT_AFFINITY,
+    affinity: clampAffinity(initialAffinity),
     dailyDate: chinaDateKey(now),
     dailyDelta: 0,
     lastDelta: 0,
@@ -68,7 +75,13 @@ interface ShiftRow {
 }
 
 export class SqliteRelationshipStore {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly initialAffinity: number
+  private readonly options: RelationshipStoreOptions
+
+  constructor(private readonly db: DatabaseSync, options: RelationshipStoreOptions = {}) {
+    this.options = options
+    this.initialAffinity = options.initialAffinity ?? DEFAULT_AFFINITY
+  }
 
   get(characterId: string): RelationshipSnapshot {
     const state = this.readState(characterId)
@@ -76,7 +89,7 @@ export class SqliteRelationshipStore {
     return {
       affinity: state.affinity,
       stage,
-      stageLabel: relationshipStageLabel(stage),
+      stageLabel: this.labelFor(stage),
       lastDelta: state.lastDelta,
       lastReason: state.lastReason,
       updatedAt: state.updatedAt,
@@ -148,11 +161,16 @@ export class SqliteRelationshipStore {
     return {
       affinity: state.affinity,
       stage,
-      stageLabel: relationshipStageLabel(stage),
+      stageLabel: this.labelFor(stage),
       lastDelta: state.lastDelta,
       lastReason: state.lastReason,
       updatedAt: state.updatedAt,
     }
+  }
+
+  /** Card-specific label, falling back to the shared ladder. */
+  private labelFor(stage: RelationshipStage): string {
+    return this.options.labels?.[stage] ?? relationshipStageLabel(stage)
   }
 
   private readState(characterId: string): StoredRelationship {
@@ -161,7 +179,7 @@ export class SqliteRelationshipStore {
     ).get(characterId) as { state?: string } | undefined
     const now = Date.now()
     if (!row?.state) {
-      const created = defaultState(now)
+      const created = defaultState(now, this.initialAffinity)
       this.writeState(characterId, created)
       return created
     }

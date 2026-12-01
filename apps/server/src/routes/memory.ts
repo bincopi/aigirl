@@ -3,7 +3,8 @@ import { z } from 'zod'
 
 import { MEMORY_STATUSES, MEMORY_TYPES } from '@aigirl/shared'
 
-import type { MemoryStatus, MemoryStore, MemoryType } from '@aigirl/shared'
+import type { MemoryStatus, MemoryType } from '@aigirl/shared'
+import type { AppEnv } from '../runtime'
 
 const memoryWriteSchema = z.object({
   id: z.string().trim().min(1).optional(),
@@ -37,10 +38,11 @@ function statusFromQuery(value: string | undefined): MemoryStatus | 'all' {
   return 'all'
 }
 
-export function createMemoryRoute(memoryStore: MemoryStore) {
-  const route = new Hono()
+export function createMemoryRoute() {
+  const route = new Hono<AppEnv>()
 
   route.get('/', async (c) => {
+    const memoryStore = c.get('runtime').memoryStore
     const status = statusFromQuery(c.req.query('status'))
     const types = c.req.query('type')?.split(',').filter((type): type is MemoryType => (
       (MEMORY_TYPES as readonly string[]).includes(type)
@@ -57,7 +59,7 @@ export function createMemoryRoute(memoryStore: MemoryStore) {
   })
 
   route.get('/stats', async (c) => {
-    return c.json(await memoryStore.stats())
+    return c.json(await c.get('runtime').memoryStore.stats())
   })
 
   route.post('/', async (c) => {
@@ -73,7 +75,7 @@ export function createMemoryRoute(memoryStore: MemoryStore) {
     }
 
     try {
-      const entry = await memoryStore.write(parsed.data)
+      const entry = await c.get('runtime').memoryStore.write(parsed.data)
       return c.json({ entry }, 201)
     }
     catch (error) {
@@ -87,14 +89,14 @@ export function createMemoryRoute(memoryStore: MemoryStore) {
   })
 
   route.post('/:id/confirm', async (c) => {
-    const entry = await memoryStore.confirm(c.req.param('id'))
+    const entry = await c.get('runtime').memoryStore.confirm(c.req.param('id'))
     return entry
       ? c.json({ entry })
       : c.json({ error: { code: 'MEMORY_NOT_FOUND', message: '没有找到这条候选记忆。' } }, 404)
   })
 
   route.post('/:id/reject', async (c) => {
-    const removed = await memoryStore.reject(c.req.param('id'))
+    const removed = await c.get('runtime').memoryStore.reject(c.req.param('id'))
     return removed
       ? c.json({ ok: true })
       : c.json({ error: { code: 'MEMORY_NOT_FOUND', message: '没有找到这条候选记忆。' } }, 404)
@@ -112,7 +114,7 @@ export function createMemoryRoute(memoryStore: MemoryStore) {
       }, 400)
     }
 
-    const entry = await memoryStore.correct(
+    const entry = await c.get('runtime').memoryStore.correct(
       c.req.param('id'),
       {
         description: parsed.data.description || parsed.data.body.slice(0, 80),
@@ -128,12 +130,12 @@ export function createMemoryRoute(memoryStore: MemoryStore) {
   })
 
   route.delete('/', async (c) => {
-    await memoryStore.clear()
+    await c.get('runtime').memoryStore.clear()
     return c.json({ ok: true })
   })
 
   route.delete('/:id', async (c) => {
-    const removed = await memoryStore.forget(c.req.param('id'))
+    const removed = await c.get('runtime').memoryStore.forget(c.req.param('id'))
     if (!removed) {
       return c.json({
         error: {

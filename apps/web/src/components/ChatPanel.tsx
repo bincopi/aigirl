@@ -15,12 +15,6 @@ import { useChatStore } from '../store/useChatStore'
 import { useHealthStore } from '../store/useHealthStore'
 import { useSettingsStore } from '../store/useSettingsStore'
 
-const suggestions = [
-  '今天有点累，陪我坐一会儿。',
-  '你还记得我上次说过什么吗？',
-  '这么晚还没睡，是在等我吗？',
-]
-
 /**
  * How close to the bottom still counts as "following along".
  *
@@ -37,6 +31,7 @@ const NEAR_BOTTOM_PX = 72
  * The dock is only the conversation plus the box you type in.
  */
 export function ChatPanel() {
+  const character = useChatStore(state => state.character)
   const messages = useChatStore(state => state.messages)
   const streaming = useChatStore(state => state.streaming)
   const speaking = useChatStore(state => state.speaking)
@@ -142,7 +137,7 @@ export function ChatPanel() {
   }
 
   return (
-    <section className="chat-panel" aria-label="和麻衣聊天">
+    <section className="chat-panel" aria-label={`和${character.name}聊天`}>
       <div className="chat-dock">
 
       {healthError && (
@@ -234,10 +229,10 @@ export function ChatPanel() {
           )
         })}
 
-        {messages.length <= 1 && !streaming && (
+        {messages.length <= 1 && !streaming && (character.suggestions?.length ?? 0) > 0 && (
           <div className="suggestions">
             <p>如果不知道说什么，可以这样开口。</p>
-            {suggestions.map(suggestion => (
+            {(character.suggestions ?? []).map(suggestion => (
               <button
                 key={suggestion}
                 type="button"
@@ -299,7 +294,7 @@ export function ChatPanel() {
                 void submit()
               }
             }}
-            placeholder={configured ? '对麻衣说点什么……' : '配置模型后就可以开始聊天'}
+            placeholder={configured ? `对${character.name}说点什么……` : '配置模型后就可以开始聊天'}
             disabled={!configured}
             rows={1}
             aria-label="消息输入框"

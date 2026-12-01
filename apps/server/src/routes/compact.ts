@@ -4,11 +4,9 @@ import { z } from 'zod'
 import { estimateTokens, REQUEST_OVERHEAD_TOKENS } from '@aigirl/shared'
 
 import { buildSystemPrompt } from '../prompt'
-import { character } from '../character'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
 
-import type { MemoryStore } from '@aigirl/shared'
-import type { ContextCompactorLike } from '../context/compactor'
+import type { AppEnv } from '../runtime'
 
 const compactSchema = z.object({
   messages: z.array(historyMessageSchema).min(1).max(300),
@@ -16,11 +14,8 @@ const compactSchema = z.object({
   force: z.boolean().optional(),
 })
 
-export function createCompactRoute(
-  memoryStore: MemoryStore,
-  compactor: ContextCompactorLike,
-) {
-  const route = new Hono()
+export function createCompactRoute() {
+  const route = new Hono<AppEnv>()
 
   route.post('/', async (c) => {
     const parsed = compactSchema.safeParse(await c.req.json().catch(() => undefined))
@@ -34,16 +29,18 @@ export function createCompactRoute(
       }, 400)
     }
 
-    const memories = await memoryStore.list()
+    const runtime = c.get('runtime')
+    const memories = await runtime.memoryStore.list()
     const baseSystemPrompt = buildSystemPrompt({
-      character,
+      character: runtime.character,
+      stickerStyle: runtime.character.stickerStyle,
       memories,
     })
     // System prompt and framing only; the compactor counts the messages itself.
     const basePromptTokens = estimateTokens(baseSystemPrompt) + REQUEST_OVERHEAD_TOKENS
 
     try {
-      const result = await compactor.compact({
+      const result = await runtime.compactor.compact({
         messages: parsed.data.messages,
         context: parsed.data.context,
         basePromptTokens,

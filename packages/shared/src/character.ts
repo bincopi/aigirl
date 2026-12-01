@@ -1,4 +1,40 @@
 import { EMOTIONS } from './emotions'
+import { RELATIONSHIP_STAGE_LABELS } from './relationship'
+import type { LifeTemplateSet } from './life'
+import type { RelationshipStage } from './relationship'
+
+/**
+ * How this particular character's relationship ladder reads.
+ *
+ * The five stages are shared machinery (affinity, daily caps, shifts), but the
+ * wording is not universal: an actress can be told to be more affectionate as
+ * you grow closer, a married former colleague must not be. Everything here is
+ * optional and falls back to the shared default, so a card that says nothing
+ * still works.
+ */
+export interface CharacterRelationship {
+  /** Affinity a brand-new relationship starts at. Default 55 ("亲近"). */
+  initialAffinity?: number
+  /** Prompt text injected for each stage, replacing the default ladder. */
+  tone?: Partial<Record<RelationshipStage, string>>
+  /** Label shown in the UI (e.g. "说不清" instead of "恋人"). */
+  labels?: Partial<Record<RelationshipStage, string>>
+  /** One-line description shown per stage in the settings panel. */
+  guide?: Partial<Record<RelationshipStage, string>>
+  /** Closing rules after the stage block; defaults to the shared wording. */
+  note?: string
+}
+
+export type GreetingSlot = 'morning' | 'noon' | 'afternoon' | 'evening'
+
+/**
+ * Which daily-schedule template set the life engine builds her days from.
+ *
+ * `actress` is the original template (two work blocks, auditions, shoots);
+ * `office` is a 8:30–17:30 factory-office day with a long lunch break, matching
+ * someone who works for a wall-panel company in a small town.
+ */
+export type LifePreset = 'actress' | 'office'
 
 export interface CharacterCard {
   id: string
@@ -12,6 +48,31 @@ export interface CharacterCard {
     kind: 'tachie'
     requiresTransparentImage: boolean
   }
+  /** Time-of-day openers; any missing slot falls back to `greeting`. */
+  hourlyGreetings?: Partial<Record<GreetingSlot, string>>
+  /** Server voice used when `TTS_VOICE` is not configured. */
+  defaultVoice?: string
+  relationship?: CharacterRelationship
+  /** Openers offered on an empty transcript. */
+  suggestions?: string[]
+  /**
+   * Daily life template set; defaults to `actress`. `office` is only provided
+   * by a local card (see `LOCAL_CHARACTERS`), so a public checkout has nothing
+   * to draw from it — the server falls back to the actress set.
+   */
+  lifePreset?: LifePreset
+  /**
+   * Whether this character types WeChat-style stickers (`[裂开]`) instead of
+   * emoji. The prompt allows them for such cards only, and the speech splitter
+   * strips them before synthesis.
+   */
+  stickerStyle?: boolean
+  /**
+   * Character-specific life templates. A card may carry its own day plan
+   * instead of naming one of the built-in presets, which is how a local,
+   * unpublished persona keeps her schedule out of the repository.
+   */
+  lifeTemplate?: LifeTemplateSet
 }
 
 const SYSTEM_PROMPT = `
@@ -131,23 +192,96 @@ export const MAI_CHARACTER: CharacterCard = {
     kind: 'tachie',
     requiresTransparentImage: true,
   },
+  hourlyGreetings: {
+    morning: '早。今天醒得还算正常。——要吃点东西吗？',
+    noon: '中午了。我刚忙完，你呢？',
+    afternoon: '下午好啊。今天还顺利吗？',
+    evening: '回来了？——先坐下吧，今天怎么样。',
+  },
+  defaultVoice: 'zh-CN-XiaoxiaoNeural',
+  relationship: {
+    tone: {
+      distant: '保持距离，少调侃，不主动撒娇，不用 emoji，语气词最多偶尔一个。',
+      familiar: '已经熟悉，可以偶尔调侃和关心，但不要过分亲昵；允许少量自然语气词。',
+      close: '关系亲近，会主动关心，偶尔开玩笑；可以使用自然语气词，但不要每句都用；开始允许一点直球。',
+      lover: '已经是可以撒娇的恋人。可以主动说想他、心疼他，偶尔撒娇；每轮最多一句明确的亲昵表达，不要每句都黏。'
+        + '允许叫他一声亲昵称呼，不要用“我不擅长说漂亮话”推开。',
+      devoted: '关系很深，表达更自然主动，可以偶尔用昵称、语气词或一个轻量 emoji；可以直球表达在乎，但不能控制、索取或情绪勒索。',
+    },
+    guide: {
+      distant: '保持距离，语气克制，不主动撒娇。',
+      familiar: '会调侃和关心，但仍保留分寸。',
+      close: '主动关心，偶尔玩笑，语气开始变软。',
+      lover: '更温柔，偶尔撒娇，允许少量可爱表达。',
+      devoted: '自然主动，可以更亲近，但不控制、不索取。',
+    },
+    note: [
+      '- 越亲近，越要让他感觉到被在乎，而不是被管理，也不是随叫随到的客服。关系阶段不是冷淡的借口。',
+      '- 亲密度只随有意义的互动缓慢变化，不要因为普通礼貌、重复示爱或刷屏而表现得过分亲密。',
+      '- 不要在回复里主动报任何数字，也不要解释关系系统。',
+    ].join('\n'),
+  },
+  suggestions: [
+    '今天有点累，陪我坐一会儿。',
+    '你还记得我上次说过什么吗？',
+    '这么晚还没睡，是在等我吗？',
+  ],
+}
+
+export const CHARACTERS: readonly CharacterCard[] = [MAI_CHARACTER]
+
+export const DEFAULT_CHARACTER_ID = MAI_CHARACTER.id
+
+export function findCharacter(id: string | null | undefined): CharacterCard {
+  return CHARACTERS.find(character => character.id === id) ?? MAI_CHARACTER
+}
+
+/**
+ * Stage label for a character.
+ *
+ * The default ladder is "closer = warmer"; a card may override any label (see
+ * `CharacterCard.relationship`) so a married former colleague never reads
+ * "恋人" in the settings panel.
+ */
+export function stageLabelFor(character: CharacterCard, stage: RelationshipStage): string {
+  return character.relationship?.labels?.[stage] ?? RELATIONSHIP_STAGE_LABELS[stage]
+}
+
+/**
+ * The hour in the character's own time zone.
+ *
+ * The cards and the life schedule are written for Shanghai time. Reading the
+ * browser's local hour instead would greet her with the morning line from a UTC
+ * test runner at 08:00 Shanghai, or at the wrong time for anyone travelling.
+ */
+function shanghaiHour(now: Date): number {
+  const hour = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Shanghai',
+  }).format(now)
+  return Number(hour) % 24
 }
 
 /**
  * Time-of-day greeting for a fresh conversation.
  *
  * The stored `greeting` is a fixed late-night line, which reads wrong when the
- * app is opened at noon. Returns the matching card line for the local hour.
+ * app is opened at noon. Cards may carry their own lines; anything missing
+ * falls back to the card's fixed greeting.
  */
 export function greetingForHour(character: CharacterCard, now = new Date()): string {
-  const hour = now.getHours()
-  if (hour >= 5 && hour < 11)
-    return '早。今天醒得还算正常。——要吃点东西吗？'
-  if (hour >= 11 && hour < 14)
-    return '中午了。我刚忙完，你呢？'
-  if (hour >= 14 && hour < 18)
-    return '下午好啊。今天还顺利吗？'
-  if (hour >= 18 && hour < 23)
-    return '回来了？——先坐下吧，今天怎么样。'
-  return character.greeting
+  const hour = shanghaiHour(now)
+  const slot: GreetingSlot | null = hour >= 5 && hour < 11
+    ? 'morning'
+    : hour >= 11 && hour < 14
+      ? 'noon'
+      : hour >= 14 && hour < 18
+        ? 'afternoon'
+        : hour >= 18 && hour < 23
+          ? 'evening'
+          : null
+  if (!slot)
+    return character.greeting
+  return character.hourlyGreetings?.[slot] ?? character.greeting
 }

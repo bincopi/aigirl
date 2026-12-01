@@ -1,11 +1,9 @@
 import { Hono } from 'hono'
 
-import { character } from '../character'
+import type { AppEnv } from '../runtime'
 
-import type { SqliteConversationStore } from '../conversation/sqlite-store'
-
-export function createConversationRoute(conversationStore: SqliteConversationStore) {
-  const route = new Hono()
+export function createConversationRoute() {
+  const route = new Hono<AppEnv>()
 
   /**
    * Current conversation history as the server knows it.
@@ -15,7 +13,8 @@ export function createConversationRoute(conversationStore: SqliteConversationSto
    * over with no memory of the relationship.
    */
   route.get('/', (c) => {
-    const latest = conversationStore.latestConversation(character.id)
+    const runtime = c.get('runtime')
+    const latest = runtime.conversationStore.latestConversation(runtime.character.id)
     return c.json({
       conversationId: latest?.id ?? null,
       messages: latest?.messages ?? [],

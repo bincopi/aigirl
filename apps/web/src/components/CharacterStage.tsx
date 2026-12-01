@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 
-import { Settings } from 'lucide-react'
+import { Settings, UserRound } from 'lucide-react'
 
-import { EMOTION_LABELS, MAI_CHARACTER } from '@aigirl/shared'
+import { EMOTION_LABELS } from '@aigirl/shared'
 
 import { useChatStore } from '../store/useChatStore'
 import { useSettingsStore } from '../store/useSettingsStore'
@@ -11,13 +11,20 @@ import { Live2DStage } from './Live2DStage'
 
 interface CharacterStageProps {
   onOpenSettings: () => void
+  /** Open settings straight on the character picker. */
+  onSwitchCharacter: () => void
 }
 
-export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
+export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterStageProps) {
+  const character = useChatStore(state => state.character)
   const emotion = useChatStore(state => state.emotion)
   const speaking = useChatStore(state => state.speaking)
   const live2dModelId = useSettingsStore(state => state.live2dModel)
   const live2dModel = findLive2DModel(live2dModelId)
+  // A card owns its artwork. Rendering the bundled Haru under a name she was
+  // not drawn for reads as the wrong person entirely, so a card without
+  // transparent-tachie art gets a quiet initial-only stage instead.
+  const hasArtwork = character.avatar.requiresTransparentImage
   const [live2dStatus, setLive2dStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
 
   // Switching models reloads the renderer, so reset the readiness flag first;
@@ -34,9 +41,21 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
       <div className="stage-grain" aria-hidden="true" />
 
       {/* Name and mood only: the kicker, tagline and relationship stage all
-       * repeated themselves or said less than the face above them. */}
+       * repeated themselves or said less than the face above them. The name is
+       * also the fastest way to switch people: tapping it opens the picker. */}
       <header className="stage-identity">
-        <h1>{MAI_CHARACTER.name}</h1>
+        <h1>
+          <button
+            type="button"
+            className="stage-switch"
+            onClick={onSwitchCharacter}
+            aria-label={`切换角色，当前是${character.name}`}
+            title="切换角色"
+          >
+            {character.name}
+            <UserRound size={13} aria-hidden="true" />
+          </button>
+        </h1>
         <div className={`emotion-chip emotion-${emotion}`}>
           <span className="emotion-dot" aria-hidden="true" />
           {EMOTION_LABELS[emotion]}
@@ -55,7 +74,16 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
       </button>
 
       <div className="stage-character">
-        {live2dStatus !== 'failed' && (
+        {!hasArtwork && (
+          <div className="stage-placeholder is-portrait">
+            <div className="placeholder-orbit orbit-one" aria-hidden="true" />
+            <div className="placeholder-orbit orbit-two" aria-hidden="true" />
+            <div className="placeholder-mark" aria-hidden="true">{character.name.slice(-1)}</div>
+            <p>{character.tagline}</p>
+          </div>
+        )}
+
+        {hasArtwork && live2dStatus !== 'failed' && (
           <Live2DStage
             modelUrl={live2dModel.url}
             framing={live2dModel.framing}
@@ -66,11 +94,11 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
           />
         )}
 
-        {live2dStatus === 'failed' && (
+        {hasArtwork && live2dStatus === 'failed' && (
           <div className="stage-placeholder">
             <div className="placeholder-orbit orbit-one" aria-hidden="true" />
             <div className="placeholder-orbit orbit-two" aria-hidden="true" />
-            <div className="placeholder-mark" aria-hidden="true">M</div>
+            <div className="placeholder-mark" aria-hidden="true">{character.name.slice(0, 1)}</div>
             <p>模型没能加载。</p>
             <span>在 设置 → 模型 里换一个，或者检查浏览器是否支持 WebGL。</span>
             <button type="button" className="outline-button" onClick={onOpenSettings}>
@@ -79,10 +107,10 @@ export function CharacterStage({ onOpenSettings }: CharacterStageProps) {
           </div>
         )}
 
-        {live2dStatus === 'loading' && (
+        {hasArtwork && live2dStatus === 'loading' && (
           <div className="stage-loading">
             <span className="stage-loading-dot" aria-hidden="true" />
-            正在唤醒麻衣…
+            正在唤醒{character.name}…
           </div>
         )}
       </div>

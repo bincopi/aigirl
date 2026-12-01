@@ -1,18 +1,18 @@
 import { Heart } from 'lucide-react'
 
-import type { RelationshipStage } from '@aigirl/shared'
+import { RELATIONSHIP_STAGE_LABELS } from '@aigirl/shared'
 
+import type { RelationshipStage } from '@aigirl/shared'
+import { useChatStore } from '../../store/useChatStore'
+import { useHealthStore } from '../../store/useHealthStore'
 import { useRelationshipStore } from '../../store/useRelationshipStore'
 
-const stages: Array<{ id: RelationshipStage, label: string, description: string }> = [
-  { id: 'distant', label: '疏离', description: '保持距离，语气克制，不主动撒娇。' },
-  { id: 'familiar', label: '熟悉', description: '会调侃和关心，但仍保留分寸。' },
-  { id: 'close', label: '亲近', description: '主动关心，偶尔玩笑，语气开始变软。' },
-  { id: 'lover', label: '恋人', description: '更温柔，偶尔撒娇，允许少量可爱表达。' },
-  { id: 'devoted', label: '深度亲密', description: '自然主动，可以更亲近，但不控制、不索取。' },
-]
+const stageOrder: RelationshipStage[] = ['distant', 'familiar', 'close', 'lover', 'devoted']
 
 export function RelationshipSettings() {
+  const character = useChatStore(state => state.character)
+  const health = useHealthStore(state => state.health)
+  const guide = health?.character.stageGuide
   const relationship = useRelationshipStore(state => state.snapshot)
   const loading = useRelationshipStore(state => state.loading)
   const error = useRelationshipStore(state => state.error)
@@ -46,17 +46,28 @@ export function RelationshipSettings() {
       </div>
 
       <div className="relationship-stage-list">
-        {stages.map(stage => (
-          <div key={stage.id} className={relationship.stage === stage.id ? 'is-current' : ''}>
-            <strong>{stage.label}</strong>
-            <span>{stage.description}</span>
-          </div>
-        ))}
+        {stageOrder.map((stage) => {
+          // A card may relabel a stage (calling "恋人" something else), and
+          // may describe each step in her own terms. The browser gets these
+          // display fields from `/health`, not from the full card.
+          const label = character.relationship?.labels?.[stage] ?? RELATIONSHIP_STAGE_LABELS[stage]
+          const description = guide?.[stage] ?? character.relationship?.guide?.[stage] ?? ''
+          return (
+            <div key={stage} className={relationship.stage === stage ? 'is-current' : ''}>
+              <strong>{label}</strong>
+              {description && <span>{description}</span>}
+            </div>
+          )
+        })}
       </div>
 
       <div className="settings-note">
-        好感度高时会更温柔、更主动，偶尔使用语气词或一个轻量 emoji；但不会变得黏腻、控制或情绪勒索。
-        {loading ? ' 正在刷新关系状态……' : ''}
+        {(character.relationship?.note
+          ? character.relationship.note.split('\n')
+          : ['好感度高时会更温柔、更主动，偶尔使用语气词或一个轻量 emoji；但不会变得黏腻、控制或情绪勒索。'])
+          .map(line => line.replace(/^- /, ''))
+          .map(line => <p key={line}>{line}</p>)}
+        {loading ? <p>正在刷新关系状态……</p> : null}
       </div>
     </section>
   )

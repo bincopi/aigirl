@@ -8,15 +8,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app'
 import { OpenAICompatibleRuntime } from './chat/openai'
 import { openDatabase } from './db/database'
-import { SqliteConversationStore } from './conversation/sqlite-store'
 import { MemoryExtractor } from './memory/extractor'
-import { SqliteMemoryStore } from './memory/sqlite-store'
-import { SqliteRelationshipStore } from './relationship/sqlite-store'
-import { LifeEngine } from './life/engine'
+import { CharacterHub } from './runtime'
 import { SpeechService } from './speech/service'
 
-import type { CompactResponse, ConversationContext } from '@aigirl/shared'
+import { findCharacter } from '@aigirl/shared'
+
+import type { CharacterCard, CompactResponse, ConversationContext } from '@aigirl/shared'
 import type { ContextCompactorLike } from './context/compactor'
+import type { AppRuntime, CharacterHubLike } from './runtime'
 
 const temporaryDirectories: string[] = []
 const databases: DatabaseSync[] = []
@@ -67,32 +67,66 @@ function createTestSpeech() {
   })
 }
 
-async function createTestApp(compactor: ContextCompactorLike = createTestCompactor()) {
+/**
+ * A hub backed by the temp database.
+ *
+ * `overrides` swap the model runtime / compactor / extractor on the resolved
+ * bundle, which is how each chat test scripts its turn without having to build
+ * every store by hand.
+ */
+/**
+ * A second, throwaway card.
+ *
+ * The shipped build has one card; multi-character behaviour is exercised here
+ * with a card the test owns, so the suite never depends on a local character
+ * file that only this machine has.
+ */
+const SECOND_CHARACTER: CharacterCard = {
+  ...findCharacter('mai'),
+  id: 'second',
+  name: '测试角色',
+  nameEn: 'Test',
+  tagline: '只用于测试。',
+  avatar: { kind: 'tachie', requiresTransparentImage: false },
+}
+
+function createTestHub(
+  database: DatabaseSync,
+  characterId = 'mai',
+  overrides: Partial<AppRuntime> = {},
+  localCharacters: readonly CharacterCard[] = [],
+): CharacterHubLike {
+  const hub = new CharacterHub({ database, characterId, localCharacters })
+  return {
+    defaultCharacter: hub.defaultCharacter,
+    availableIds: hub.availableIds,
+    list: () => hub.list(),
+    resolve: id => ({ ...hub.resolve(id), ...overrides }),
+    close: () => hub.close(),
+  }
+}
+
+async function createTestApp(
+  compactor: ContextCompactorLike = createTestCompactor(),
+  localCharacters: readonly CharacterCard[] = [],
+) {
   const directory = await mkdtemp(join(tmpdir(), 'aigirl-app-'))
   temporaryDirectories.push(directory)
   const database = openDatabase(join(directory, 'memory.db'))
   databases.push(database)
-  const memoryStore = new SqliteMemoryStore(database)
-  const conversationStore = new SqliteConversationStore(database)
-  const relationshipStore = new SqliteRelationshipStore(database)
-  const lifeEngine = new LifeEngine(database, 'mai')
-  const runtime = new OpenAICompatibleRuntime({
-    baseURL: 'https://example.com/v1',
-    defaultModel: 'test-model',
-    memoryStore,
-    memoryToolsEnabled: true,
-  })
-  const app = createApp({
-    runtime,
-    memoryStore,
-    compactor,
-    conversationStore,
-    memoryExtractor: createTestExtractor(),
-    relationshipStore,
-    speech: createTestSpeech(),
-    lifeEngine,
-  })
-  return { app, memoryStore, conversationStore, relationshipStore, lifeEngine, database }
+  const hub = createTestHub(database, 'mai', { compactor }, localCharacters)
+  const app = createApp({ hub })
+  const bundle = hub.resolve('mai')
+  return {
+    app,
+    hub,
+    bundle,
+    memoryStore: bundle.memoryStore,
+    conversationStore: bundle.conversationStore,
+    relationshipStore: bundle.relationshipStore,
+    lifeEngine: bundle.lifeEngine,
+    database,
+  }
 }
 
 afterEach(async () => {
@@ -148,6 +182,79 @@ describe('api', () => {
     expect(body.affinity).toBe(55)
     expect(body.stage).toBe('close')
     expect(body.stageLabel).toBe('亲近')
+  })
+
+  it('lists the characters the picker may offer', async () => {
+    const { app } = await createTestApp(createTestCompactor(), [SECOND_CHARACTER])
+    const response = await app.request('/api/v1/characters')
+    const body = await response.json() as {
+      characters: Array<{ id: string, name: string, hasArtwork: boolean }>
+      defaultId: string
+    }
+
+    expect(response.status).toBe(200)
+    expect(body.defaultId).toBe('mai')
+    expect(body.characters.map(character => character.id)).toEqual(['mai', 'second'])
+    expect(body.characters.find(character => character.id === 'second')).toMatchObject({
+      name: '测试角色',
+      hasArtwork: false,
+    })
+  })
+
+  it('serves only the built-in card when no local card exists', async () => {
+    const { app } = await createTestApp()
+    const body = await (await app.request('/api/v1/characters')).json() as {
+      characters: Array<{ id: string }>
+    }
+    expect(body.characters.map(character => character.id)).toEqual(['mai'])
+  })
+
+  it('switches character per request through the header', async () => {
+    const { app } = await createTestApp(createTestCompactor(), [SECOND_CHARACTER])
+
+    // Default card when the header is absent.
+    const mai = await app.request('/api/v1/health')
+    expect((await mai.json() as { character: { id: string } }).character.id).toBe('mai')
+
+    // A local card is resolved by its own id.
+    const second = await app.request('/api/v1/health', {
+      headers: { 'X-Character-Id': 'second' },
+    })
+    const secondBody = await second.json() as {
+      character: { id: string, name: string }
+      characters: { defaultId: string, available: string[] }
+    }
+    expect(secondBody.character).toMatchObject({ id: 'second', name: '测试角色' })
+    expect(secondBody.characters.defaultId).toBe('mai')
+    expect(secondBody.characters.available).toEqual(['mai', 'second'])
+
+    // A stale/unknown id falls back instead of failing the request.
+    const unknown = await app.request('/api/v1/health', {
+      headers: { 'X-Character-Id': 'nobody' },
+    })
+    expect((await unknown.json() as { character: { id: string } }).character.id).toBe('mai')
+  })
+
+  it('keeps each character\'s memories apart over HTTP', async () => {
+    const { app } = await createTestApp(createTestCompactor(), [SECOND_CHARACTER])
+
+    const create = await app.request('/api/v1/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Character-Id': 'mai' },
+      body: JSON.stringify({ type: 'preference', body: '麻衣这边记下的事。' }),
+    })
+    expect(create.status).toBe(201)
+
+    const secondList = await app.request('/api/v1/memory', {
+      headers: { 'X-Character-Id': 'second' },
+    })
+    const secondBody = await secondList.json() as { entries: unknown[] }
+    expect(secondBody.entries).toEqual([])
+
+    const maiList = await app.request('/api/v1/memory', {
+      headers: { 'X-Character-Id': 'mai' },
+    })
+    expect((await maiList.json() as { entries: unknown[] }).entries).toHaveLength(1)
   })
 
   it('creates, lists, confirms, and deletes memory', async () => {
@@ -252,10 +359,6 @@ describe('api', () => {
     temporaryDirectories.push(directory)
     const database = openDatabase(join(directory, 'memory.db'))
     databases.push(database)
-    const memoryStore = new SqliteMemoryStore(database)
-    const conversationStore = new SqliteConversationStore(database)
-    const relationshipStore = new SqliteRelationshipStore(database)
-    const lifeEngine = new LifeEngine(database, 'mai')
     const context: ConversationContext = {
       summary: '用户喜欢无糖乌龙茶。',
       coveredMessageIds: ['m1'],
@@ -282,16 +385,9 @@ describe('api', () => {
         factsSaved: 0,
       }),
     }
-    const app = createApp({
-      runtime,
-      memoryStore,
-      compactor,
-      conversationStore,
-      memoryExtractor: createTestExtractor(),
-      relationshipStore,
-      speech: createTestSpeech(),
-      lifeEngine,
-    })
+    const hub = createTestHub(database, 'mai', { runtime, compactor })
+    const app = createApp({ hub })
+    const { conversationStore } = hub.resolve('mai')
 
     const response = await app.request('/api/v1/chat', {
       method: 'POST',
@@ -324,10 +420,6 @@ describe('truncated replies', () => {
     temporaryDirectories.push(directory)
     const database = openDatabase(join(directory, 'memory.db'))
     databases.push(database)
-    const memoryStore = new SqliteMemoryStore(database)
-    const conversationStore = new SqliteConversationStore(database)
-    const relationshipStore = new SqliteRelationshipStore(database)
-    const lifeEngine = new LifeEngine(database, 'mai')
     let extracted = 0
     const runtime = {
       async *stream() {
@@ -336,21 +428,18 @@ describe('truncated replies', () => {
         yield { type: 'done' as const, truncated: true }
       },
     } as unknown as OpenAICompatibleRuntime
-    const app = createApp({
+    const hub = createTestHub(database, 'mai', {
       runtime,
-      memoryStore,
       compactor: createTestCompactor(),
-      conversationStore,
       memoryExtractor: {
         extract: async () => {
           extracted += 1
           return 0
         },
       } as unknown as MemoryExtractor,
-      relationshipStore,
-      speech: createTestSpeech(),
-      lifeEngine,
     })
+    const app = createApp({ hub })
+    const { conversationStore } = hub.resolve('mai')
 
     const response = await app.request('/api/v1/chat', {
       method: 'POST',
@@ -420,17 +509,13 @@ describe('share queue in a chat turn', () => {
     temporaryDirectories.push(directory)
     const database = openDatabase(join(directory, 'memory.db'))
     databases.push(database)
-    const memoryStore = new SqliteMemoryStore(database)
-    const conversationStore = new SqliteConversationStore(database)
-    const relationshipStore = new SqliteRelationshipStore(database)
-    const lifeEngine = new LifeEngine(database, 'mai')
 
     // A first visit in the morning, then he comes back the next evening: the
     // whole day passed without him.
     vi.useFakeTimers()
     try {
       vi.setSystemTime(new Date('2026-11-25T09:00:00+08:00'))
-      lifeEngine.advanceTo(new Date())
+      createTestHub(database, 'mai').resolve('mai').lifeEngine.advanceTo(new Date())
       vi.setSystemTime(new Date('2026-11-26T20:00:00+08:00'))
 
       let seenPrompt = ''
@@ -441,16 +526,9 @@ describe('share queue in a chat turn', () => {
           yield { type: 'done' as const }
         },
       } as unknown as OpenAICompatibleRuntime
-      const app = createApp({
-        runtime,
-        memoryStore,
-        compactor: createTestCompactor(),
-        conversationStore,
-        memoryExtractor: createTestExtractor(),
-        relationshipStore,
-        speech: createTestSpeech(),
-        lifeEngine,
-      })
+      const hub = createTestHub(database, 'mai', { runtime, compactor: createTestCompactor() })
+      const app = createApp({ hub })
+      const { conversationStore } = hub.resolve('mai')
 
       const response = await app.request('/api/v1/chat', {
         method: 'POST',
@@ -485,15 +563,11 @@ describe('writing to her while she sleeps', () => {
     temporaryDirectories.push(directory)
     const database = openDatabase(join(directory, 'memory.db'))
     databases.push(database)
-    const memoryStore = new SqliteMemoryStore(database)
-    const conversationStore = new SqliteConversationStore(database)
-    const relationshipStore = new SqliteRelationshipStore(database)
-    const lifeEngine = new LifeEngine(database, 'mai')
 
     vi.useFakeTimers()
     try {
       vi.setSystemTime(new Date('2026-11-27T09:00:00+08:00'))
-      lifeEngine.advanceTo(new Date())
+      createTestHub(database, 'mai').resolve('mai').lifeEngine.advanceTo(new Date())
 
       let modelCalled = false
       const runtime = {
@@ -503,16 +577,9 @@ describe('writing to her while she sleeps', () => {
           yield { type: 'done' as const }
         },
       } as unknown as OpenAICompatibleRuntime
-      const app = createApp({
-        runtime,
-        memoryStore,
-        compactor: createTestCompactor(),
-        conversationStore,
-        memoryExtractor: createTestExtractor(),
-        relationshipStore,
-        speech: createTestSpeech(),
-        lifeEngine,
-      })
+      const hub = createTestHub(database, 'mai', { runtime, compactor: createTestCompactor() })
+      const app = createApp({ hub })
+      const { conversationStore } = hub.resolve('mai')
 
       // 03:00 on Saturday is inside the 00:00–08:30 sleep block.
       vi.setSystemTime(new Date('2026-11-28T03:00:00+08:00'))
@@ -547,15 +614,11 @@ describe('writing to her while she sleeps', () => {
     temporaryDirectories.push(directory)
     const database = openDatabase(join(directory, 'memory.db'))
     databases.push(database)
-    const memoryStore = new SqliteMemoryStore(database)
-    const conversationStore = new SqliteConversationStore(database)
-    const relationshipStore = new SqliteRelationshipStore(database)
-    const lifeEngine = new LifeEngine(database, 'mai')
 
     vi.useFakeTimers()
     try {
       vi.setSystemTime(new Date('2026-11-27T09:00:00+08:00'))
-      lifeEngine.advanceTo(new Date())
+      createTestHub(database, 'mai').resolve('mai').lifeEngine.advanceTo(new Date())
 
       let modelCalled = false
       const runtime = {
@@ -565,16 +628,9 @@ describe('writing to her while she sleeps', () => {
           yield { type: 'done' as const }
         },
       } as unknown as OpenAICompatibleRuntime
-      const app = createApp({
-        runtime,
-        memoryStore,
-        compactor: createTestCompactor(),
-        conversationStore,
-        memoryExtractor: createTestExtractor(),
-        relationshipStore,
-        speech: createTestSpeech(),
-        lifeEngine,
-      })
+      const hub = createTestHub(database, 'mai', { runtime, compactor: createTestCompactor() })
+      const app = createApp({ hub })
+      const { conversationStore } = hub.resolve('mai')
 
       vi.setSystemTime(new Date('2026-11-28T10:00:00+08:00'))
       const response = await app.request('/api/v1/chat', {
@@ -608,9 +664,6 @@ describe('context budget in a chat turn', () => {
     temporaryDirectories.push(directory)
     const database = openDatabase(join(directory, 'memory.db'))
     databases.push(database)
-    const memoryStore = new SqliteMemoryStore(database)
-    const conversationStore = new SqliteConversationStore(database)
-
     let seenBase = -1
     let seenPreview = -1
     const compactor: ContextCompactorLike = {
@@ -639,16 +692,8 @@ describe('context budget in a chat turn', () => {
       },
     } as unknown as OpenAICompatibleRuntime
 
-    const app = createApp({
-      runtime,
-      memoryStore,
-      compactor,
-      conversationStore,
-      memoryExtractor: createTestExtractor(),
-      relationshipStore: new SqliteRelationshipStore(database),
-      speech: createTestSpeech(),
-      lifeEngine: new LifeEngine(database, 'mai'),
-    })
+    const hub = createTestHub(database, 'mai', { runtime, compactor })
+    const app = createApp({ hub })
 
     const history = Array.from({ length: 300 }, (_, index) => ({
       id: `m-${index}`,

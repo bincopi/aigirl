@@ -1,17 +1,17 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import type { LifeEngine } from '../life/engine'
+import type { AppEnv } from '../runtime'
 
 const advanceSchema = z.object({
   now: z.number().int().positive().optional(),
 })
 
-export function createLifeRoute(lifeEngine: LifeEngine) {
-  const route = new Hono()
+export function createLifeRoute() {
+  const route = new Hono<AppEnv>()
 
   route.get('/today', (c) => {
-    return c.json(lifeEngine.getToday(new Date()))
+    return c.json(c.get('runtime').lifeEngine.getToday(new Date()))
   })
 
   route.post('/advance', async (c) => {
@@ -27,7 +27,7 @@ export function createLifeRoute(lifeEngine: LifeEngine) {
     }
 
     const now = parsed.data.now ? new Date(parsed.data.now) : new Date()
-    return c.json(lifeEngine.getToday(now))
+    return c.json(c.get('runtime').lifeEngine.getToday(now))
   })
 
   return route

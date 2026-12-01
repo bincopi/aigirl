@@ -172,3 +172,52 @@ describe('life engine', () => {
     expect(window.wakeAt).toBe(Date.parse('2026-11-28T08:30:00+08:00'))
   })
 })
+
+describe('custom life templates', () => {
+  // A card kept out of the repository brings its own day plan; the engine must
+  // draw from it instead of the built-in actress day.
+  const office = {
+    weekday: [
+      { kind: 'sleep' as const, title: '睡眠', start: [0, 0] as const, end: [7, 0] as const },
+      { kind: 'work' as const, title: '工作', start: [9, 0] as const, end: [12, 0] as const },
+      { kind: 'meal' as const, title: '午饭、午休', start: [12, 0] as const, end: [13, 30] as const },
+      { kind: 'work' as const, title: '工作', start: [13, 30] as const, end: [17, 30] as const },
+    ],
+    friday: [],
+    saturday: [
+      { kind: 'sleep' as const, title: '睡眠', start: [0, 0] as const, end: [9, 0] as const },
+    ],
+    sunday: [],
+    workVariants: [{ title: '写月汇报', location: '办公室', thread: '月汇报' }],
+    personalPlaces: ['家里'],
+    workOutcomes: [],
+    socialOutcomes: [],
+    personalOutcomes: [],
+    routineOutcomes: [],
+    mealOutcomes: [],
+    restOutcomes: [],
+    freeOutcomes: [],
+    workEventTitle: (variant: { title: string }) => `${variant.title}结束`,
+    workEventSummary: (variant: { title: string }) => `今天在忙${variant.title}。`,
+  }
+
+  it('builds the day from the card template, not the actress preset', () => {
+    const plan = generateDayPlan({
+      characterId: 'second',
+      date: '2026-11-30',
+      seedVersion: 1,
+      template: office,
+    })
+    expect(plan.blocks.some(block => block.title.includes('午休'))).toBe(true)
+    expect(plan.blocks.some(block => block.kind === 'work')).toBe(true)
+    expect(plan.events.some(event => /新剧|试镜|围读/.test(event.title))).toBe(false)
+    expect(plan.templateId.startsWith('custom:')).toBe(true)
+  })
+
+  it('falls back to the actress day when a card names a preset nobody provides', () => {
+    const plan = generateDayPlan({ characterId: 'second', date: '2026-11-30', seedVersion: 1, preset: 'office' })
+    expect(plan.templateId.startsWith('office:')).toBe(true)
+    // The public build has no office template; the actress day is used instead.
+    expect(plan.blocks.length).toBeGreaterThan(4)
+  })
+})

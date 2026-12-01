@@ -1,13 +1,21 @@
 import { create } from 'zustand'
 
-import type { ChatMessage, ConversationContext, EmotionName } from '@aigirl/shared'
+import type { CharacterCard, ChatMessage, ConversationContext, EmotionName } from '@aigirl/shared'
 
-import { DEFAULT_EMOTION, MAI_CHARACTER, greetingForHour, normalizeAssistantText, pruneContext } from '@aigirl/shared'
+import {
+  DEFAULT_CHARACTER_ID,
+  DEFAULT_EMOTION,
+  findCharacter,
+  greetingForHour,
+  normalizeAssistantText,
+  pruneContext,
+} from '@aigirl/shared'
 
 import { compactContext, streamChat } from '../lib/api'
-import { localConversationStore, recoverConversationFromServer } from '../lib/conversation'
-import { localConversationContextStore } from '../lib/conversation-context'
-import { getOrCreateConversationId, resetConversationId, setConversationId } from '../lib/conversation-id'
+import { restoreActiveCharacterId, setActiveCharacterId } from '../lib/active-character'
+import { createLocalConversationStore, recoverConversationFromServer } from '../lib/conversation'
+import { createLocalConversationContextStore } from '../lib/conversation-context'
+import { createConversationIdStore } from '../lib/conversation-id'
 import { speakReply, stopReplySpeech } from '../lib/speech'
 import { useMemoryStore } from './useMemoryStore'
 import { useRelationshipStore } from './useRelationshipStore'
@@ -22,8 +30,56 @@ function createMessage(role: ChatMessage['role'], content: string): ChatMessage 
   }
 }
 
-function initialMessages(): ChatMessage[] {
-  return [createMessage('assistant', greetingForHour(MAI_CHARACTER))]
+interface ChatSession {
+  character: CharacterCard
+  conversations: ReturnType<typeof createLocalConversationStore>
+  contexts: ReturnType<typeof createLocalConversationContextStore>
+  ids: ReturnType<typeof createConversationIdStore>
+}
+
+function createSession(character: CharacterCard): ChatSession {
+  return {
+    character,
+    conversations: createLocalConversationStore(character.id),
+    contexts: createLocalConversationContextStore(character.id),
+    ids: createConversationIdStore(character.id),
+  }
+}
+
+/**
+ * Which character this tab is talking to.
+ *
+ * The page owns the choice (the picker); `/health` confirms it and corrects a
+ * stale stored id. The card picked on a previous visit is adopted right here,
+ * synchronously, so the first paint already shows her name and greeting instead
+ * of the default card flashing first. Requests carry the id separately; this
+ * module only keeps the right transcript/storage slots in sync with it.
+ *
+ * A locally kept card (one this public checkout does not know about) starts as
+ * the built-in placeholder; `/health` replaces it with the server's card before
+ * the first paint that matters.
+ */
+let session: ChatSession = createSession(findCharacter(restoreActiveCharacterId() ?? DEFAULT_CHARACTER_ID))
+
+/**
+ * Point the chat at the character the server reported.
+ *
+ * Called once per health load, and awaited: `hydrate()` starts right after, so
+ * a switch that was not awaited could leave the transcript reading the previous
+ * card's storage. A no-op when the id already matches, so a re-check of
+ * `/health` does not wipe the transcript.
+ */
+export async function syncChatCharacter(
+  characterId: string,
+  character: CharacterCard = findCharacter(characterId),
+): Promise<void> {
+  if (characterId === session.character.id)
+    return
+  await useChatStore.getState().useCharacter(character)
+}
+
+function initialMessages(character: CharacterCard = session.character): ChatMessage[] {
+  return [createMessage('assistant', greetingForHour(character))]
 }
 
 /**
@@ -35,7 +91,7 @@ function initialMessages(): ChatMessage[] {
  * both sides' messages.
  */
 async function mergeNewerLocalMessages(current: ChatMessage[]): Promise<ChatMessage[]> {
-  const stored = await localConversationStore.load().catch(() => [])
+  const stored = await session.conversations.load().catch(() => [])
   if (stored.length === 0)
     return current
 
@@ -58,6 +114,10 @@ interface ChatState {
   context: ConversationContext | null
   compacting: boolean
   contextWarning: string | null
+  /** The card this tab is talking to (from `/health`). */
+  character: CharacterCard
+  /** Adopt a different character and reload her transcript. */
+  useCharacter: (character: CharacterCard) => Promise<void>
   hydrate: () => Promise<void>
   send: (content: string) => Promise<void>
   stop: () => void
@@ -71,6 +131,8 @@ interface ChatState {
 }
 
 let abortController: AbortController | null = null
+/** Guards against two callers hydrating the same character at once. */
+let hydrating = false
 
 export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
@@ -84,42 +146,93 @@ export const useChatStore = create<ChatState>((set, get) => ({
   context: null,
   compacting: false,
   contextWarning: null,
+  character: session.character,
+
+  async useCharacter(character) {
+    // Comparing against the store, not the module session: after hydration
+    // starts the two are the same, but a second `/health` response must not
+    // abort the in-flight hydrate of the same character.
+    if (character.id === get().character.id) {
+      setActiveCharacterId(character.id)
+      return
+    }
+    abortController?.abort()
+    abortController = null
+    stopReplySpeech()
+    session = createSession(character)
+    // Every request from here on must be answered by the new character, not
+    // whichever one the previous transcript belonged to.
+    setActiveCharacterId(character.id)
+    set({
+      character,
+      messages: [],
+      conversationId: '',
+      hydrated: false,
+      streaming: false,
+      speaking: false,
+      emotion: DEFAULT_EMOTION,
+      toolStatus: null,
+      error: null,
+      context: null,
+      compacting: false,
+      contextWarning: null,
+    })
+    // A hydrate started for the previous character may still be in flight; wait
+    // for it to finish so this one is not silently dropped by the guard.
+    while (hydrating)
+      await new Promise(resolve => setTimeout(resolve, 10))
+    await get().hydrate()
+  },
 
   async hydrate() {
-    if (get().hydrated)
+    // App hydrates after `/health`; a character switch may already have started
+    // the same load. One in-flight hydration is enough for both callers.
+    if (get().hydrated || hydrating)
       return
-    const [stored, loadedContext] = await Promise.all([
-      localConversationStore.load(),
-      localConversationContextStore.load(),
-    ])
-    let conversationId = getOrCreateConversationId()
-    let messages = stored.length > 0 ? stored : initialMessages()
+    hydrating = true
+    // The character can switch while this is awaiting (a second /health load);
+    // the writes below must land in the session the load started with, and a
+    // stale load must not overwrite the new character's empty state.
+    const current = session
+    try {
+      const [stored, loadedContext] = await Promise.all([
+        current.conversations.load(),
+        current.contexts.load(),
+      ])
+      let conversationId = current.ids.getOrCreate()
+      let messages = stored.length > 0 ? stored : initialMessages(current.character)
 
-    // Local storage is the primary store. When it has been cleared but the
-    // server still holds this conversation, restore it instead of silently
-    // starting over as if the two of you had never talked.
-    if (stored.length === 0) {
-      const recovered = await recoverConversationFromServer().catch(() => undefined)
-      if (recovered && recovered.messages.length > 0) {
-        messages = recovered.messages
-        conversationId = recovered.conversationId
-        setConversationId(conversationId)
+      // Local storage is the primary store. When it has been cleared but the
+      // server still holds this conversation, restore it instead of silently
+      // starting over as if the two of you had never talked.
+      if (stored.length === 0) {
+        const recovered = await recoverConversationFromServer().catch(() => undefined)
+        if (recovered && recovered.messages.length > 0) {
+          messages = recovered.messages
+          conversationId = recovered.conversationId
+          current.ids.set(conversationId)
+        }
       }
-    }
+      if (current !== session)
+        return
 
-    // Drop covered ids for messages that are no longer persisted, so a legacy
-    // oversized list cannot lock the chat into a permanent validation error.
-    const context = pruneContext(loadedContext, messages) ?? null
-    set({
-      messages,
-      conversationId,
-      hydrated: true,
-      emotion: messages.at(-1)?.emotion ?? DEFAULT_EMOTION,
-      context,
-    })
-    await localConversationStore.save(messages)
-    if (context && context !== loadedContext)
-      await localConversationContextStore.save(context)
+      // Drop covered ids for messages that are no longer persisted, so a legacy
+      // oversized list cannot lock the chat into a permanent validation error.
+      const context = pruneContext(loadedContext, messages) ?? null
+      set({
+        messages,
+        conversationId,
+        hydrated: true,
+        emotion: messages.at(-1)?.emotion ?? DEFAULT_EMOTION,
+        context,
+      })
+      await current.conversations.save(messages)
+      if (context && context !== loadedContext)
+        await current.contexts.save(context)
+    }
+    finally {
+      hydrating = false
+    }
   },
 
   async send(content) {
@@ -153,7 +266,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       toolStatus: null,
       contextWarning: null,
     })
-    await localConversationStore.save(get().messages)
+    await session.conversations.save(get().messages)
 
     const settings = useSettingsStore.getState()
     const controller = new AbortController()
@@ -247,7 +360,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 context: event.context,
                 toolStatus: null,
               })
-              void localConversationContextStore.save(event.context).catch(() => {})
+              void session.contexts.save(event.context).catch(() => {})
               if (event.factsSaved > 0)
                 void useMemoryStore.getState().load()
             }
@@ -320,7 +433,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }))
     }
 
-    await localConversationStore.save(get().messages)
+    await session.conversations.save(get().messages)
 
     if (succeeded && !controller.signal.aborted) {
       void useMemoryStore.getState().load()
@@ -334,7 +447,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         void speakReply(assistantContent, {
           engine: settings.speechEngine,
           voiceURI: settings.voiceURI,
-          serverVoice: settings.serverVoice,
+          serverVoice: settings.serverVoices[session.character.id] ?? '',
           rate: settings.rate,
           pitch: settings.pitch,
           onEnd: () => set({ speaking: false }),
@@ -391,7 +504,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         toolStatus: null,
         contextWarning: result.warning ?? (result.compacted ? null : '当前没有可整理的较早对话。'),
       })
-      await localConversationContextStore.save(result.context)
+      await session.contexts.save(result.context)
       if (result.factsSaved > 0)
         await useMemoryStore.getState().load()
     }
@@ -409,7 +522,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       context: null,
       contextWarning: null,
     })
-    await localConversationContextStore.clear()
+    await session.contexts.clear()
   },
 
   clearContextWarning() {
@@ -420,8 +533,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     abortController?.abort()
     abortController = null
     stopReplySpeech()
-    const messages = initialMessages()
-    const conversationId = resetConversationId()
+    const messages = initialMessages(session.character)
+    const conversationId = session.ids.reset()
     set({
       messages,
       conversationId,
@@ -434,9 +547,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       compacting: false,
       contextWarning: null,
     })
-    await localConversationStore.clear()
-    await localConversationContextStore.clear()
-    await localConversationStore.save(messages)
+    await session.conversations.clear()
+    await session.contexts.clear()
+    await session.conversations.save(messages)
   },
 
   setEmotion(emotion) {

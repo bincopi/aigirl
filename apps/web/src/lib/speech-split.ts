@@ -11,8 +11,21 @@
  */
 const MAX_CHUNK_LENGTH = 180
 
+/**
+ * WeChat-style sticker labels such as `[裂开]`, `[旺柴]` or their fullwidth
+ * forms `【裂开】`.
+ *
+ * They are text on purpose (that is how they appear in a chat export), but a
+ * synthesizer would read the characters inside the brackets aloud, so they are
+ * removed before the sentence split. Both bracket pairs are stripped: the card
+ * prompt shows the fullwidth form while chat exports use the ASCII one, and a
+ * reply may arrive in either.
+ */
+const STICKER_LABEL = /\[[^\]\n]{1,6}\]|【[^】\n]{1,6}】/gu
+
 export function splitForSpeech(text: string): string[] {
   const cleaned = text
+    .replace(STICKER_LABEL, '')
     .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]/gu, '')
     .replace(/[*_`#>~]/g, '')
     .replace(/\s+/g, ' ')

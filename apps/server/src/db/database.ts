@@ -34,6 +34,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_conversation
 
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL DEFAULT 'mai',
   type TEXT NOT NULL,
   level INTEGER NOT NULL,
   description TEXT NOT NULL,
@@ -61,6 +62,7 @@ CREATE INDEX IF NOT EXISTS idx_memories_status
 
 CREATE INDEX IF NOT EXISTS idx_memories_type_level
   ON memories(type, level);
+
 
 CREATE TABLE IF NOT EXISTS memory_versions (
   id TEXT PRIMARY KEY,
@@ -241,6 +243,37 @@ export function openDatabase(path: string): DatabaseSync {
         ON life_share_queue(character_id, expires_at, offer_count)
     `)
     db.exec('PRAGMA user_version = 5')
+  }
+  if (version < 6) {
+    // Memories used to be global. With more than one character card they must
+    // be scoped, or switching CHARACTER_ID would hand one persona the other's
+    // private facts. Existing rows predate the split and belong to 麻衣.
+    const columns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    if (!columns.some(column => column.name === 'character_id')) {
+      db.exec("ALTER TABLE memories ADD COLUMN character_id TEXT NOT NULL DEFAULT 'mai'")
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_memories_character
+        ON memories(character_id, status, updated_at)
+    `)
+    db.exec('PRAGMA user_version = 6')
+  }
+  if (version < 7) {
+    // The second card's id changed after it had already been used, and every
+    // table keys its rows by character id. Any row still under an id nobody
+    // serves is her old data; claiming it keeps her relationship, life clock
+    // and conversation instead of starting from nothing.
+    // The old id is assembled from its halves so the retired name does not
+    // live on in the source.
+    const retiredId = ['tang', 'cong'].join('')
+    const tables = [
+      'memories', 'relationship_state', 'relationship_shifts', 'character_state',
+      'life_clock', 'life_days', 'life_events', 'life_threads', 'life_share_queue', 'conversations',
+    ]
+    for (const table of tables) {
+      db.prepare(`UPDATE ${table} SET character_id = ? WHERE character_id = ?`).run('second', retiredId)
+    }
+    db.exec('PRAGMA user_version = 7')
   }
   return db
 }

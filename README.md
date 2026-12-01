@@ -1,64 +1,94 @@
 # Aigirl
 
-一个本地优先、可扩展的 AI 角色网页应用。第一版角色是樱岛麻衣，包含：
+一个本地优先、可扩展的 AI 角色网页应用。默认角色是樱岛麻衣，包含：
 
 - OpenAI 兼容接口的真实流式聊天
-- 浏览器语音朗读
-- Live2D 角色（多模型切换）、表情与口型联动
-- 长期记忆与模型记忆工具
-- 候选记忆、自然语言纠错、SQLite 记忆库
+- 服务端逐句合成语音（Edge 免账号，可切 Azure），失败时回退浏览器朗读
+- Live2D 角色（多模型切换）、表情与口型联动、随时间段变化的问候
+- 长期记忆与模型记忆工具：候选记忆、自然语言纠错、SQLite 记忆库
 - 长期对话自动上下文压缩
 - 关系与好感度、随时间变化的语气
-- 动态生活：日程、事件、情绪/精力/压力与离线追赶
+- 动态生活：日程、事件、情绪/精力/压力，离线几天后自动补齐
 - 语音、模型、上下文、记忆设置
+- 多角色：每个角色有独立的对话、记忆、关系和生活日程，界面内直接切换
 - 为实时语音、云同步预留的接口和能力开关
 
-## 快速开始
+## 目录
 
-需要 **Node.js 24 或更高**。记忆库使用 `node:sqlite`，它在 Node 22 上仍是实验特性、需要额外启动参数，Node 24 起稳定。版本不符时启动会直接报找不到 `node:sqlite`。
+- [环境要求](#环境要求)
+- [安装与配置](#安装与配置)
+- [运行](#运行)
+- [模型接口](#模型接口)
+- [角色](#角色)
+- [语音](#语音)
+- [记忆系统](#记忆系统)
+- [Live2D 模型](#live2d-模型)
+- [已实现接口](#已实现接口)
+- [常见问题](#常见问题)
+- [许可](#许可)
 
-```powershell
+## 环境要求
+
+- **Node.js 24 或更高**。记忆库使用 `node:sqlite`，它在 Node 22 上仍是实验特性、
+  需要额外启动参数，Node 24 起稳定。版本不符时启动会直接报找不到 `node:sqlite`。
+- npm 9+（随 Node 一起安装即可）。
+- 现代浏览器；Live2D 需要 WebGL。
+
+## 安装与配置
+
+```bash
 npm install
-Copy-Item .env.example .env
+cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
 ```
 
-编辑根目录 `.env`：
+编辑根目录 `.env`，最少只需要填模型接口：
 
 ```dotenv
 OPENAI_API_KEY=你的密钥
 OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-4o-mini
-PORT=8787
-# 默认只监听本机。改成 0.0.0.0 会让局域网里其他人也能调用接口（接口没有鉴权）。
-HOST=127.0.0.1
-ENABLE_MEMORY_TOOLS=true
-
-# 上下文压缩
-AUTO_COMPACT=true
-CONTEXT_BUDGET_TOKENS=12000
-CONTEXT_TARGET_TOKENS=7000
-KEEP_RECENT_MESSAGES=24
-SUMMARY_MAX_TOKENS=600
-SUMMARY_MODEL=
-
-# 记忆提取与候选确认
-MEMORY_EXTRACTION_ENABLED=true
-MEMORY_EXTRACTION_MODEL=
-MEMORY_EXTRACTION_MAX_CANDIDATES=3
 ```
 
-启动：
+其余配置项（上下文压缩、记忆提取、语音、监听地址）保持默认即可，说明都写在
+`.env.example` 的注释里。几个常用的：
 
-```powershell
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `PORT` | `8787` | 服务端端口 |
+| `HOST` | `127.0.0.1` | 监听地址。接口没有鉴权，默认只允许本机访问 |
+| `CHARACTER_ID` | `mai` | 请求不带角色头时使用哪个角色 |
+| `TTS_PROVIDER` | `auto` | `auto` / `edge` / `azure`，见下方「语音」 |
+| `OPENAI_PROXY_URL` | 空 | 可选 HTTP(S) 代理，国内访问 Google 时需要 |
+
+API Key 只在服务端使用，不会发到浏览器。
+
+## 运行
+
+开发模式（服务端 + 前端热更新）：
+
+```bash
 npm run dev
 ```
 
-打开 `http://localhost:5173`。
+打开 <http://localhost:5173>。
 
-## 使用本地或第三方兼容接口
+生产模式（先构建，再由服务端同源托管页面和接口）：
 
-把 `OPENAI_BASE_URL` 改成服务商提供的 OpenAI 兼容地址即可。API Key 只在
-服务端使用，不会发到浏览器。
+```bash
+npm run build
+npm run start -w @aigirl/server
+```
+
+打开 <http://localhost:8787>。构建产物在 `apps/web/dist`，服务端会用
+`WEB_DIST_DIR`（留空则自动使用该目录）托管它。
+
+> 手机上打开、公网访问（Cloudflare Tunnel、局域网、APK 外壳）见
+> [`docs/mobile.md`](docs/mobile.md)。
+
+## 模型接口
+
+把 `OPENAI_BASE_URL` 改成任意 OpenAI 兼容地址即可（OpenAI、DeepSeek、通义、
+自建网关等）。
 
 ### Google AI Studio
 
@@ -74,7 +104,54 @@ OPENAI_PROXY_URL=http://127.0.0.1:7890
 
 `gemini-4-hydrogen` 在当前 OpenAI 兼容接口下会返回空内容，不建议用于聊天；
 `gemini-3.5-flash-lite` 已验证可以正常流式聊天。免费层有频率限制，且可能使用
-输入数据改进产品，敏感内容请谨慎。
+输入数据改进产品，敏感内容请谨慎。Google 对部分地区的出口 IP 返回
+`User location is not supported`，换代理节点即可。
+
+## 角色
+
+仓库自带一个角色：
+
+- `mai`（默认）：樱岛麻衣，演员，Live2D 舞台。
+
+每个角色有自己的一套记忆、关系、生活日程和对话记录（`memory.db` 里按
+`character_id` 分开），浏览器端也按角色分 localStorage 槽位，切换不会串数据。
+
+界面里点舞台左上角的名字就能切换角色，会打开设置 → 角色页。切换只影响当前浏览器，
+不需要重启服务端；请求通过 `X-Character-Id` 头带上角色 id，所以两个标签页可以分别
+和不同角色聊天。
+
+### 添加自己的角色
+
+角色卡默认写在 `packages/shared/src/character.ts`。不想改仓库、或者角色里包含
+私人内容时，把角色放进本机文件即可：
+
+1. 新建 `apps/server/src/character/characters.local.ts`（已在 `.gitignore` 里）：
+
+   ```ts
+   import type { CharacterCard } from '@aigirl/shared'
+   import { EMOTIONS } from '@aigirl/shared'
+
+   const CARD: CharacterCard = {
+     id: 'mycard',                 // 唯一 id，也是存储分区键
+     name: '名字',
+     nameEn: 'Name',
+     tagline: '一句话介绍',
+     greeting: '默认开场白',
+     systemPrompt: '完整人设与规则……',
+     emotionSlots: EMOTIONS,
+     avatar: { kind: 'tachie', requiresTransparentImage: false },
+     hourlyGreetings: { morning: '早', noon: '中午了', afternoon: '下午好', evening: '回来了？' },
+   }
+
+   export const LOCAL_CHARACTERS: readonly CharacterCard[] = [CARD]
+   ```
+
+2. 需要非演员的作息时，再新建 `apps/server/src/character/life-presets.local.ts`
+   并导出 `LOCAL_PRESETS`（结构见 `LifeTemplateSet`），在角色卡里写
+   `lifePreset: 'office'` 或 `lifeTemplate` 直接内联。
+
+服务端启动时会加载这两个文件；文件不存在（公开克隆、CI）时只服务内建角色，
+不会报错。
 
 ## 长期对话与上下文压缩
 
@@ -141,15 +218,16 @@ Cubism Core 由 `apps/web/public/live2d/core/live2dcubismcore.min.js` 提供，�
 - 聊天情绪会驱动眼睛开闭、嘴型、脸红和头部/视线角度。
 - 朗读时用 `ParamMouthOpenY` 做口型同步。
 - 模型或 WebGL 加载失败时，舞台上会提示到设置里换一个模型。
-- 该模型是 Live2D 官方示例模型，仅限本地个人非商用；请保留模型目录下的
-  `ReadMe.txt`。
+- 自带的 haru 是 Live2D 官方示例模型，按 Live2D 官方许可使用，保留模型目录下的
+  `ReadMe.txt`。其余模型不入库（单个数十 MB，授权各不相同），放到
+  `apps/web/public/live2d/<名字>/` 并在清单里加一行即可，设置 → 模型里会出现。
 
 角色默认保持在世界观内，不主动提 AI、程序或 Live2D；结束对话时使用生活化告别，
 不用“有事再叫我”这类客服收尾。
 
 ## 动态生活 V1
 
-麻衣会按自己的日程生活：工作、吃饭、休息、社交和突发事件都会随时间推进。
+角色会按自己的日程生活：工作、吃饭、休息、社交和突发事件都会随时间推进。
 应用关闭几天后再次打开，服务端会从上次时间按天补齐，不需要常驻定时任务。
 
 - `GET /api/v1/life/today`：查看今天的生活切片、日程、状态和最近事件。
@@ -160,20 +238,25 @@ Cubism Core 由 `apps/web/public/live2d/core/live2dcubismcore.min.js` 提供，�
 
 ## 常用命令
 
-```powershell
-npm run typecheck
-npm test
-npm run build
+```bash
+npm run dev        # 开发：服务端 + 前端热更新（http://localhost:5173）
+npm run build      # 类型检查并构建前端到 apps/web/dist
+npm run start -w @aigirl/server   # 生产：服务端托管构建产物（http://localhost:8787）
+npm run typecheck  # 三个工作区的类型检查
+npm test           # shared + server 的单元测试
+npm run lint       # 仓库格式检查（换行、行宽、行尾空白）
+npm run check      # lint + typecheck + test，提交前跑这个
 ```
 
 ## 项目结构
 
 ```text
-apps/web          React + Vite 前端
-apps/server       Hono 服务端、OpenAI 兼容聊天、上下文压缩、记忆工具
-packages/shared   共享类型、角色卡、token 估算、表情标记解析
-data              本地 SQLite 记忆与原始对话
-docs              架构与路线图
+apps/web            React + Vite 前端（舞台、聊天、设置抽屉）
+apps/server         Hono 服务端、OpenAI 兼容聊天、上下文压缩、记忆、生活引擎
+apps/server/src/character   角色卡加载（本地私人卡走 *.local.ts，不入库）
+packages/shared     共享类型、内建角色卡、token 估算、表情标记解析
+data                本地 SQLite 记忆与原始对话（不入库）
+docs                架构、记忆系统、生活系统、手机部署
 ```
 
 ## 已实现接口
@@ -189,6 +272,7 @@ docs              架构与路线图
 - `GET /api/v1/memory/stats`：读取记忆统计
 - `GET /api/v1/conversation`：读取服务端保存的最近会话，浏览器本地记录丢失时用于恢复
 - `GET /api/v1/relationship`：读取好感度、关系阶段和最近一次变化
+- `GET /api/v1/characters`：角色列表（设置 → 角色页使用）
 - `GET /api/v1/health`：返回压缩预算、目标、保留条数、摘要模型和当前语音提供方
 - `GET /api/v1/tts/voices`：返回服务器实际能合成的音色列表
 - `POST /api/v1/tts`：逐句合成语音，返回 `audio/mpeg`
@@ -216,3 +300,39 @@ docs              架构与路线图
 开发过程见 `docs/development-flow.md`。
 记忆系统细节见 `docs/memory-system.md`。
 手机上怎么打开见 `docs/mobile.md`。
+
+## 常见问题
+
+**启动报 `Cannot find module 'node:sqlite'`**：Node 版本低于 24。升级 Node，
+或至少用 Node 22 时加 `--experimental-sqlite`（不推荐，行为可能变）。
+
+**页面能打开但回复报错**：先看服务端日志里的上游错误。`401` 是 Key 或地址不对；
+`User location is not supported` 是 Google 的地区限制，换代理节点（美国/日本/新加坡，
+香港节点通常不行）；`400 no body` 多数也是地区或模型名不受支持。
+
+**改 `.env` 没生效**：模型名也可能被浏览器保存的“模型名称覆盖”盖住，去
+设置 → 模型里清空。端口、`HOST` 这类变量需要重启服务端。
+
+**换角色后看不到之前的聊天**：每个角色有独立的 localStorage 槽位，这是设计如此。
+切回原来的角色就会恢复。
+
+**手机打不开**：确认手机和电脑在同一网络，且用 `HOST=0.0.0.0` 启动、访问的是
+`http://<电脑 IP>:8787/`。公网访问见 [`docs/mobile.md`](docs/mobile.md)。
+
+**切换角色会看到别人的记忆吗**：不会。服务端所有表都带 `character_id`，浏览器槽位
+也按 id 分开。如果确实串了，多半是浏览器残留了旧版本存储，清除站点数据后重开。
+
+## 许可
+
+本项目代码以 [MIT 许可](LICENSE) 发布，可自由使用、修改、分发（包括商用）。
+
+**第三方素材不在此许可范围内**，各自保留原有授权：
+
+- `apps/web/public/live2d/haru/`：Live2D 官方示例模型，按 Live2D 官方样例数据
+  许可使用，请保留目录下的 `ReadMe.txt`。模型作者为 Live2D Inc.。
+- `apps/web/public/live2d/core/live2dcubismcore.min.js`：Live2D Cubism Core，
+  受 Live2D 专有许可约束，仅可与 Cubism 模型配合使用。
+- 你自己加入仓库以外的模型，其授权由模型作者决定。
+
+角色设定与人物卡是虚构内容；如你加入基于真人或受版权保护作品的设定，请自行确认
+相应权利。

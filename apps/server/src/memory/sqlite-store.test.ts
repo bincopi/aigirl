@@ -340,3 +340,91 @@ describe('retrieval relevance', () => {
     expect(results[0]?.memory.id).toBe(ids.court)
   })
 })
+
+describe('character isolation', () => {
+  it('keeps one character out of another character\'s memories', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-isolation-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const mai = new SqliteMemoryStore(database, { characterId: 'mai' })
+    const second = new SqliteMemoryStore(database, { characterId: 'second' })
+
+    const secret = await mai.write({
+      type: 'preference',
+      description: '用户喜欢无糖乌龙茶',
+      body: '用户说累了会喝无糖乌龙茶。',
+    })
+
+    expect(await second.read(secret.id)).toBeUndefined()
+    expect(await second.list()).toEqual([])
+    expect((await second.stats()).total).toBe(0)
+    expect((await mai.list()).map(entry => entry.id)).toEqual([secret.id])
+
+    const other = await second.write({
+      type: 'event',
+      description: '今天在车间验收',
+      body: '用户在车间验收设备。',
+    })
+    // Clearing one character must not touch the other's rows.
+    await second.clear()
+    expect(await second.list()).toEqual([])
+    expect((await mai.list()).map(entry => entry.id)).toEqual([secret.id])
+    expect(await mai.read(secret.id)).toBeDefined()
+    expect(other.id).not.toBe(secret.id)
+  })
+
+  it('refuses to write through an id that belongs to another character', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-isolation-write-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const mai = new SqliteMemoryStore(database, { characterId: 'mai' })
+    const second = new SqliteMemoryStore(database, { characterId: 'second' })
+
+    const secret = await mai.write({
+      type: 'preference',
+      description: '用户喜欢无糖乌龙茶',
+      body: '用户说累了会喝无糖乌龙茶。',
+    })
+
+    // Writing with another character's id used to re-parent the row: the
+    // conflict path overwrote character_id, so one card lost the memory and the
+    // other gained it. A scoped store must not be able to steal a row.
+    await expect(second.write({
+      id: secret.id,
+      type: 'preference',
+      description: '抢过来的记忆',
+      body: '这条本不属于这个角色。',
+    })).rejects.toThrow(/另一个角色/)
+
+    expect((await mai.list()).map(entry => entry.id)).toEqual([secret.id])
+    expect(await second.list()).toEqual([])
+    expect(await second.read(secret.id)).toBeUndefined()
+  })
+
+  it('files the legacy JSON under 麻衣 even when another character is active', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-legacy-owner-'))
+    temporaryDirectories.push(directory)
+    const legacyPath = join(directory, 'memory.json')
+    await writeFile(legacyPath, JSON.stringify({
+      entries: [{
+        id: 'legacy-mai-1',
+        description: '旧记忆',
+        body: '这条记忆来自旧 JSON。',
+        createdAt: 1,
+        updatedAt: 2,
+      }],
+    }))
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+
+    // The server boots with the second card selected; the migration must still
+    // not hand her the legacy file's pre-split facts.
+    const second = new SqliteMemoryStore(database, { legacyJsonPath: legacyPath, characterId: 'second' })
+    expect(await second.list()).toEqual([])
+
+    const mai = new SqliteMemoryStore(database, { characterId: 'mai' })
+    expect((await mai.list()).map(entry => entry.id)).toEqual(['legacy-mai-1'])
+  })
+})

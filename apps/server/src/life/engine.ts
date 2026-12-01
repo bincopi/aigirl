@@ -4,8 +4,10 @@ import type {
   LifeBlockKind,
   LifeEvent,
   LifeMood,
+  LifePreset,
   LifeScheduleBlock,
   LifeState,
+  LifeTemplateSet,
   LifeThread,
   LifeTodaySnapshot,
 } from '@aigirl/shared'
@@ -250,6 +252,8 @@ export class LifeEngine {
     private readonly db: DatabaseSync,
     private readonly characterId: string,
     private readonly seedVersion = 1,
+    private readonly preset?: LifePreset | undefined,
+    private readonly template?: LifeTemplateSet | undefined,
   ) {
     this.store = new LifeStore(db, characterId)
   }
@@ -482,6 +486,8 @@ export class LifeEngine {
       characterId: this.characterId,
       date,
       seedVersion,
+      ...(this.preset ? { preset: this.preset } : {}),
+      ...(this.template ? { template: this.template } : {}),
     })
     this.store.insertDay({
       id: `day:${this.characterId}:${date}`,

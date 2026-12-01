@@ -88,7 +88,7 @@ export function ModelSettings() {
           value={temperature}
           onChange={event => setTemperature(Number(event.target.value))}
         />
-        <small>低一些更克制，高一些更即兴。麻衣通常适合 0.7–0.95。</small>
+        <small>低一些更克制，高一些更即兴。通常 0.7–0.95 比较自然。</small>
       </label>
 
       <div className="settings-section-head is-spaced">

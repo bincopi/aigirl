@@ -13,7 +13,7 @@ import type {
   ScoredMemory,
 } from '@aigirl/shared'
 
-import { MEMORY_STATUSES, MEMORY_TYPES } from '@aigirl/shared'
+import { DEFAULT_CHARACTER_ID, MEMORY_STATUSES, MEMORY_TYPES } from '@aigirl/shared'
 
 import { clamp01, clampLevel, isLifeSensitiveFact, isSensitiveFact, normalizeFactDescription } from './policy'
 
@@ -40,6 +40,15 @@ interface MemoryRow {
   superseded_by: string | null
   version: number
 }
+
+/**
+ * Who owned the pre-character `data/memory.json`.
+ *
+ * The file predates CHARACTER_ID: every row in it is 麻衣's. Importing it under
+ * whoever happens to be configured would put her private facts in front of a
+ * different persona.
+ */
+const LEGACY_JSON_OWNER = DEFAULT_CHARACTER_ID
 
 const MEMORY_TYPE_SET = new Set<string>(MEMORY_TYPES)
 const MEMORY_STATUS_SET = new Set<string>(MEMORY_STATUSES)
@@ -289,11 +298,21 @@ export class SqliteMemoryStore implements MemoryStore {
 
   constructor(
     private readonly db: DatabaseSync,
-    options: { legacyJsonPath?: string | undefined } = {},
+    options: { legacyJsonPath?: string | undefined, characterId?: string | undefined } = {},
   ) {
+    this.characterId = options.characterId ?? 'mai'
     if (options.legacyJsonPath)
       this.readyPromise = Promise.resolve(this.migrateLegacyJson(options.legacyJsonPath))
   }
+
+  /**
+   * Every row this store can see belongs to one character.
+   *
+   * Memory is the most intimate data in the app; without this scope, pointing
+   * CHARACTER_ID at another card would let the new persona read (and the model
+   * cite) facts the previous one was told in confidence.
+   */
+  private readonly characterId: string
 
   async list(options: MemoryListOptions = {}): Promise<MemoryEntry[]> {
     await this.readyPromise
@@ -304,8 +323,8 @@ export class SqliteMemoryStore implements MemoryStore {
         : Array.isArray(options.status)
           ? options.status
           : [options.status]
-    const clauses = [`status IN (${statuses.map(() => '?').join(',')})`]
-    const values: Array<string | number> = [...statuses]
+    const clauses = [`character_id = ?`, `status IN (${statuses.map(() => '?').join(',')})`]
+    const values: Array<string | number> = [this.characterId, ...statuses]
 
     if (options.types?.length) {
       clauses.push(`type IN (${options.types.map(() => '?').join(',')})`)
@@ -334,6 +353,11 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   private writeNow(input: MemoryInput): MemoryEntry {
+    // An explicit id may belong to another character. `readNow` is scoped, so
+    // the row looks absent here and the INSERT would hit the conflict path and
+    // re-parent (i.e. steal) it. A store must only ever touch its own rows.
+    if (input.id && this.otherCharacterOwns(input.id))
+      throw new Error('这条记忆属于另一个角色，不能在这里写入。')
     const existing = input.id ? this.readNow(input.id) : undefined
     const now = Date.now()
     const body = input.body.trim()
@@ -376,11 +400,11 @@ export class SqliteMemoryStore implements MemoryStore {
 
     this.db.prepare(`
       INSERT INTO memories (
-        id, type, level, description, body, tags, status, confidence, importance,
+        id, character_id, type, level, description, body, tags, status, confidence, importance,
         stability, sensitivity, needs_confirmation, source_message_ids, valid_from,
         valid_until, last_accessed_at, access_count, created_at, updated_at,
         superseded_by, version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         type = excluded.type,
         level = excluded.level,
@@ -403,6 +427,7 @@ export class SqliteMemoryStore implements MemoryStore {
         version = excluded.version
     `).run(
       entry.id,
+      this.characterId,
       entry.type,
       entry.level,
       entry.description,
@@ -582,7 +607,15 @@ export class SqliteMemoryStore implements MemoryStore {
 
   async clear(): Promise<void> {
     await this.readyPromise
-    this.db.exec('DELETE FROM memory_relations; DELETE FROM memory_versions; DELETE FROM memories;')
+    const ids = (this.db.prepare('SELECT id FROM memories WHERE character_id = ?')
+      .all(this.characterId) as Array<{ id: string }>).map(row => row.id)
+    if (ids.length === 0)
+      return
+    const placeholders = ids.map(() => '?').join(',')
+    this.db.prepare(`DELETE FROM memory_relations WHERE from_memory_id IN (${placeholders}) OR to_memory_id IN (${placeholders})`)
+      .run(...ids, ...ids)
+    this.db.prepare(`DELETE FROM memory_versions WHERE memory_id IN (${placeholders})`).run(...ids)
+    this.db.prepare('DELETE FROM memories WHERE character_id = ?').run(this.characterId)
   }
 
   async stats(): Promise<MemoryStats> {
@@ -593,8 +626,8 @@ export class SqliteMemoryStore implements MemoryStore {
         SUM(CASE WHEN status = 'candidate' THEN 1 ELSE 0 END) AS candidates,
         COUNT(*) AS total
       FROM memories
-      WHERE status != 'deleted'
-    `).get() as { active?: number | null, candidates?: number | null, total?: number | null } | undefined
+      WHERE status != 'deleted' AND character_id = ?
+    `).get(this.characterId) as { active?: number | null, candidates?: number | null, total?: number | null } | undefined
 
     return {
       active: Number(row?.active ?? 0),
@@ -618,8 +651,15 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   private readNow(id: string): MemoryEntry | undefined {
-    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as unknown as MemoryRow | undefined
+    const row = this.db.prepare('SELECT * FROM memories WHERE id = ? AND character_id = ?')
+      .get(id, this.characterId) as unknown as MemoryRow | undefined
     return row ? rowToMemory(row) : undefined
+  }
+
+  /** Whether an id exists at all, for a different character. */
+  private otherCharacterOwns(id: string): boolean {
+    const row = this.db.prepare('SELECT character_id FROM memories WHERE id = ?').get(id) as { character_id?: string } | undefined
+    return row !== undefined && row.character_id !== this.characterId
   }
 
   private migrateLegacyJson(path: string) {
@@ -646,7 +686,7 @@ export class SqliteMemoryStore implements MemoryStore {
           continue
 
         const text = `${entry.description}\n${entry.body}`
-        this.writeNow({
+        const input: MemoryInput = {
           ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
           type: 'other',
           level: 2,
@@ -662,7 +702,15 @@ export class SqliteMemoryStore implements MemoryStore {
           tags: ['migrated'],
           ...(typeof entry.createdAt === 'number' ? { createdAt: entry.createdAt } : {}),
           ...(typeof entry.updatedAt === 'number' ? { updatedAt: entry.updatedAt } : {}),
-        })
+        }
+        // `data/memory.json` predates characters and holds 麻衣's facts. Writing
+        // it through this store's character would stamp the old persona's
+        // memories as whoever happens to be the configured default, and the
+        // migration marker would then make that permanent.
+        if (this.characterId === LEGACY_JSON_OWNER)
+          this.writeNow(input)
+        else
+          this.insertForCharacter(LEGACY_JSON_OWNER, input)
       }
 
       this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run('legacy_json_migrated', String(Date.now()))
@@ -670,5 +718,70 @@ export class SqliteMemoryStore implements MemoryStore {
     catch (error) {
       console.warn('[memory] Failed to migrate legacy JSON:', error)
     }
+  }
+
+  /**
+   * Insert a row for another character, used only by the legacy JSON migration.
+   *
+   * Deliberately does not go through `writeNow`: that method refuses ids owned
+   * by a different character, which is exactly what this one-time import is.
+   * Existing rows of the target character are left alone.
+   */
+  private insertForCharacter(characterId: string, input: MemoryInput): void {
+    const body = input.body.trim()
+    const description = (input.description.trim() || body.slice(0, 80)).slice(0, 150)
+    const status = input.status ?? 'active'
+    const entry: MemoryEntry = {
+      id: input.id ?? crypto.randomUUID(),
+      type: input.type ?? 'other',
+      level: input.level ?? 2,
+      description,
+      body,
+      tags: [...new Set(input.tags ?? [])].slice(0, 10),
+      status,
+      confidence: clamp01(input.confidence ?? 0.8),
+      importance: clamp01(input.importance ?? 0.5),
+      stability: Math.max(1, input.stability ?? 30),
+      sensitivity: input.sensitivity ?? 'normal',
+      needsConfirmation: input.needsConfirmation ?? status === 'candidate',
+      sourceMessageIds: [...new Set(input.sourceMessageIds ?? [])],
+      accessCount: 0,
+      createdAt: input.createdAt ?? Date.now(),
+      updatedAt: input.updatedAt ?? Date.now(),
+      version: 1,
+    }
+
+    this.db.prepare(`
+      INSERT OR IGNORE INTO memories (
+        id, character_id, type, level, description, body, tags, status, confidence, importance,
+        stability, sensitivity, needs_confirmation, source_message_ids, valid_from,
+        valid_until, last_accessed_at, access_count, created_at, updated_at,
+        superseded_by, version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      entry.id,
+      characterId,
+      entry.type,
+      entry.level,
+      entry.description,
+      entry.body,
+      stringifyArray(entry.tags),
+      entry.status,
+      entry.confidence,
+      entry.importance,
+      entry.stability,
+      entry.sensitivity,
+      entry.needsConfirmation ? 1 : 0,
+      stringifyArray(entry.sourceMessageIds),
+      entry.validFrom ?? null,
+      entry.validUntil ?? null,
+      entry.lastAccessedAt ?? null,
+      entry.accessCount,
+      entry.createdAt,
+      entry.updatedAt,
+      entry.supersededBy ?? null,
+      entry.version,
+    )
+    this.saveVersion(entry, 'migrate')
   }
 }

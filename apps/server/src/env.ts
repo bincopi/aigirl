@@ -12,6 +12,11 @@ const envSchema = z.object({
   OPENAI_MODEL: z.string().trim().min(1).default('gpt-4o-mini'),
   OPENAI_PROXY_URL: z.string().trim().optional(),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  // Which character card this process runs (see packages/shared/src/character
+  // for the list). Memory, relationship, life and conversation rows are all
+  // keyed by character id, so switching here keeps the old character's data
+  // intact and simply loads the other one.
+  CHARACTER_ID: z.string().trim().min(1).default('mai'),
   // Loopback by default: the API has no auth and can clear memory, so it must
   // not be reachable from the local network unless explicitly opted in.
   HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -35,7 +40,9 @@ const envSchema = z.object({
    * falling back to Edge and leaving the user wondering where 晓颜 went.
    */
   TTS_PROVIDER: z.enum(['auto', 'edge', 'azure']).default('auto'),
-  TTS_VOICE: z.string().trim().default('zh-CN-XiaoxiaoNeural'),
+  // A card may name its own default voice. Explicit TTS_VOICE always wins;
+  // blank means "use the active character's voice".
+  TTS_VOICE: z.string().trim().default(''),
   // Azure voice styles (e.g. "gentle", "affectionate") only apply to voices
   // that advertise them; blank means plain synthesis.
   TTS_STYLE: z.string().trim().default(''),
@@ -52,6 +59,13 @@ const envSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ['AZURE_SPEECH_REGION'],
       message: 'AZURE_SPEECH_KEY 需要一个 AZURE_SPEECH_REGION（例如 eastasia）',
+    })
+  }
+  if (value.TTS_PROVIDER === 'azure' && (!value.AZURE_SPEECH_KEY || !value.AZURE_SPEECH_REGION)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['TTS_PROVIDER'],
+      message: 'TTS_PROVIDER=azure 需要同时设置 AZURE_SPEECH_KEY 和 AZURE_SPEECH_REGION',
     })
   }
   if (value.AZURE_SPEECH_REGION && !value.AZURE_SPEECH_KEY) {

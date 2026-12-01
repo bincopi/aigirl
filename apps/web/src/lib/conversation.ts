@@ -1,8 +1,33 @@
 import type { ChatMessage, ConversationStore } from '@aigirl/shared'
 import { normalizeAssistantText } from '@aigirl/shared'
 
-const STORAGE_KEY = 'aigirl:conversation:v1'
-const LAST_WRITE_KEY = 'aigirl:conversation-written-at:v1'
+/**
+ * Per-character storage keys.
+ *
+ * Each character has her own transcript, rolling summary and conversation id.
+ * Sharing one set of slots would mean switching characters and finding the old
+ * partner's messages attached to the new persona in the browser.
+ */
+const LEGACY_KEY = 'aigirl:conversation:v1'
+const LEGACY_LAST_WRITE_KEY = 'aigirl:conversation-written-at:v1'
+
+function messageKey(characterId: string): string {
+  return `aigirl:${characterId}:conversation:v1`
+}
+
+function lastWriteKey(characterId: string): string {
+  return `aigirl:${characterId}:conversation-written-at:v1`
+}
+
+/**
+ * Legacy slots belong to 麻衣: they were written before characters existed.
+ * New characters start from a clean transcript instead of inheriting hers.
+ */
+function keysFor(characterId: string): { messages: string, lastWrite: string } {
+  if (characterId === 'mai')
+    return { messages: LEGACY_KEY, lastWrite: LEGACY_LAST_WRITE_KEY }
+  return { messages: messageKey(characterId), lastWrite: lastWriteKey(characterId) }
+}
 
 function isChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== 'object')
@@ -14,60 +39,65 @@ function isChatMessage(value: unknown): value is ChatMessage {
     && typeof message.createdAt === 'number'
 }
 
-function readWrittenAt(): number {
-  const raw = localStorage.getItem(LAST_WRITE_KEY)
+function readWrittenAt(key: string): number {
+  const raw = localStorage.getItem(key)
   const value = raw ? Number(raw) : 0
   return Number.isFinite(value) ? value : 0
 }
 
-export const localConversationStore: ConversationStore = {
-  async load() {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw)
-      return []
-    try {
-      const parsed = JSON.parse(raw) as unknown
-      return Array.isArray(parsed)
-        ? parsed.filter(isChatMessage).map(message => (
-            message.role === 'assistant'
-              ? { ...message, content: normalizeAssistantText(message.content) }
-              : message.replyStatus === 'pending'
-                ? { ...message, replyStatus: 'failed' as const }
-                : message
-          ))
-        : []
-    }
-    catch {
-      return []
-    }
-  },
+export function createLocalConversationStore(characterId: string): ConversationStore {
+  const keys = keysFor(characterId)
+  return {
+    async load() {
+      const raw = localStorage.getItem(keys.messages)
+      if (!raw)
+        return []
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        return Array.isArray(parsed)
+          ? parsed.filter(isChatMessage).map(message => (
+              message.role === 'assistant'
+                ? { ...message, content: normalizeAssistantText(message.content) }
+                : message.replyStatus === 'pending'
+                  ? { ...message, replyStatus: 'failed' as const }
+                  : message
+            ))
+          : []
+      }
+      catch {
+        return []
+      }
+    },
 
-  async save(messages) {
-    const normalized = messages.map(message => (
-      message.role === 'assistant'
-        ? { ...message, content: normalizeAssistantText(message.content) }
-        : message
-    ))
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized.slice(-300)))
-    localStorage.setItem(LAST_WRITE_KEY, String(Date.now()))
-  },
+    async save(messages) {
+      const normalized = messages.map(message => (
+        message.role === 'assistant'
+          ? { ...message, content: normalizeAssistantText(message.content) }
+          : message
+      ))
+      localStorage.setItem(keys.messages, JSON.stringify(normalized.slice(-300)))
+      localStorage.setItem(keys.lastWrite, String(Date.now()))
+    },
 
-  async clear() {
-    localStorage.removeItem(STORAGE_KEY)
-    localStorage.removeItem(LAST_WRITE_KEY)
-  },
+    async clear() {
+      localStorage.removeItem(keys.messages)
+      localStorage.removeItem(keys.lastWrite)
+    },
+  }
 }
 
 /** Timestamp of the last local write, used to detect a newer tab or tab loss. */
-export function localConversationWrittenAt(): number {
+export function localConversationWrittenAt(characterId: string): number {
   if (typeof localStorage === 'undefined')
     return 0
-  return readWrittenAt()
+  return readWrittenAt(keysFor(characterId).lastWrite)
 }
 
 /** Whether local storage still holds a conversation at all. */
-export function hasLocalConversation(): boolean {
-  return typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEY) !== null
+export function hasLocalConversation(characterId: string): boolean {
+  if (typeof localStorage === 'undefined')
+    return false
+  return localStorage.getItem(keysFor(characterId).messages) !== null
 }
 
 const EMOTION_SET = new Set([

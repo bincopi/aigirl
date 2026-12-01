@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import { SpeechInputError } from '../speech/edge'
 
-import type { SpeechService } from '../speech/service'
+import type { AppEnv } from '../runtime'
 
 const synthesizeSchema = z.object({
   // The client sends one sentence per request: a whole reply synthesised in
@@ -16,13 +16,14 @@ const synthesizeSchema = z.object({
   style: z.string().trim().max(40).optional(),
 })
 
-export function createSpeechRoute(speech: SpeechService) {
-  const route = new Hono()
+export function createSpeechRoute() {
+  const route = new Hono<AppEnv>()
 
   route.get('/tts/voices', async (c) => {
+    const speech = c.get('runtime').speech
     const voices = await speech.voices()
     return c.json({
-      defaultVoice: speech.defaultVoice,
+      defaultVoice: await speech.resolvedDefaultVoice(voices),
       activeProvider: speech.active.id,
       voices,
     })
@@ -40,6 +41,7 @@ export function createSpeechRoute(speech: SpeechService) {
       }, 400)
     }
 
+    const speech = c.get('runtime').speech
     try {
       const { provider, stream } = await speech.synthesize(parsed.data)
       return new Response(stream, {

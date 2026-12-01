@@ -4,21 +4,15 @@ import { z } from 'zod'
 
 import { estimateRequestTokens, estimateTokens, getMessageKey, normalizeAssistantText, pruneContext, REQUEST_OVERHEAD_TOKENS } from '@aigirl/shared'
 
-import { character } from '../character'
 import { env } from '../env'
 import { formatShareContext, formatSleepReply } from '../life/share'
 import { buildSystemPrompt, formatGapToNext, formatMessageTimestamp } from '../prompt'
 import { formatRelationshipShifts } from '../relationship/shifts'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
 
-import type { EmotionName, MemoryEntry, MemoryStore } from '@aigirl/shared'
-import type { OpenAICompatibleRuntime } from '../chat/openai'
-import type { ContextCompactorLike } from '../context/compactor'
-import type { SqliteConversationStore } from '../conversation/sqlite-store'
-import type { LifeEngine } from '../life/engine'
+import type { EmotionName, MemoryEntry } from '@aigirl/shared'
 import type { QueuedShare } from '../life/store'
-import type { MemoryExtractor } from '../memory/extractor'
-import type { SqliteRelationshipStore } from '../relationship/sqlite-store'
+import type { AppEnv } from '../runtime'
 
 const chatSchema = z.object({
   messages: z.array(historyMessageSchema).min(1).max(300),
@@ -40,16 +34,8 @@ function hydrateStoredMessages(messages: z.infer<typeof chatSchema>['messages'])
   }))
 }
 
-export function createChatRoute(
-  runtime: OpenAICompatibleRuntime,
-  memoryStore: MemoryStore,
-  compactor: ContextCompactorLike,
-  conversationStore: SqliteConversationStore,
-  memoryExtractor: MemoryExtractor,
-  relationshipStore: SqliteRelationshipStore,
-  lifeEngine: LifeEngine,
-) {
-  const route = new Hono()
+export function createChatRoute() {
+  const route = new Hono<AppEnv>()
 
   route.post('/', async (c) => {
     const parsed = chatSchema.safeParse(await c.req.json().catch(() => undefined))
@@ -62,6 +48,9 @@ export function createChatRoute(
         },
       }, 400)
     }
+
+    const runtime = c.get('runtime')
+    const { character, memoryStore, lifeEngine, conversationStore, relationshipStore } = runtime
 
     const storedMessages = hydrateStoredMessages(parsed.data.messages)
     // Drop covered ids whose messages already left the payload, so legacy
@@ -116,7 +105,7 @@ export function createChatRoute(
     try {
       const window = lifeEngine.sleepWindow(now)
       if (window.asleep)
-        sleepNotice = formatSleepReply(window.wakeAt)
+        sleepNotice = formatSleepReply(window.wakeAt, character.name)
     }
     catch (error) {
       console.warn('[life] Sleep check failed:', error)
@@ -168,6 +157,7 @@ export function createChatRoute(
 
     const baseSystemPrompt = buildSystemPrompt({
       character,
+      stickerStyle: character.stickerStyle,
       memories,
       userName: parsed.data.userName,
       now,
@@ -184,6 +174,7 @@ export function createChatRoute(
     // here would double-count them and compact on every single turn.
     const basePromptTokens = estimateTokens(baseSystemPrompt) + REQUEST_OVERHEAD_TOKENS
     const autoCompact = env.AUTO_COMPACT && (parsed.data.autoCompact ?? true)
+    const { compactor, runtime: modelRuntime, memoryExtractor } = runtime
     const inspection = compactor.inspect({
       messages: parsed.data.messages,
       context: requestContext,
@@ -271,6 +262,7 @@ export function createChatRoute(
 
         const systemPrompt = buildSystemPrompt({
           character,
+          stickerStyle: character.stickerStyle,
           memories,
           summary: context?.summary,
           userName: parsed.data.userName,
@@ -328,7 +320,7 @@ export function createChatRoute(
         let lastEmotion: EmotionName | undefined
         let truncated = false
 
-        for await (const event of runtime.stream({
+        for await (const event of modelRuntime.stream({
           systemPrompt,
           messages: timedMessages,
           model: parsed.data.model,

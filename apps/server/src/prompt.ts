@@ -1,4 +1,5 @@
 import type { CharacterCard, MemoryEntry, RelationshipSnapshot } from '@aigirl/shared'
+import { stageLabelFor } from '@aigirl/shared'
 
 export function formatMemoryIndex(entries: MemoryEntry[]): string {
   if (entries.length === 0)
@@ -53,7 +54,7 @@ export function formatGapToNext(now: Date, nextStartAt: number | undefined): str
   if (minutes <= 45)
     return `离下一件事还有 ${minutes} 分钟，出门前该收拾准备、换下工作服了，但还没到真正在路上。`
   if (minutes <= 90)
-    return `离下一件事还有 ${minutes} 分钟，可以慢慢准备，也可以先出门在路上（时间够得上）。`
+    return `离下一件事还有 ${minutes} 分钟，可以慢慢准备，也可以早点出门，但没到说“正在路上”的程度。`
   if (minutes < 240)
     return `离下一件事（${nextClock}）还有 ${minutes} 分钟，这段时间空着，可能刚收工在休息，不用急着出门。`
   return `离下一件事（${nextClock}）还有 ${minutes} 分钟，这段时间空着，做自己的事就好，不需要出门。`
@@ -132,6 +133,13 @@ export function buildSystemPrompt(input: {
   shareContext?: string | undefined
   /** Free-form hint about what the gap until her next block looks like. */
   gapContext?: string | undefined
+  /**
+   * Whether typing happens in a messaging app with its own sticker set.
+   *
+   * Only true for cards whose style is "WeChat stickers, no emoji": her
+   * prompts then allow `[裂开]`-style labels, which the speech layer strips.
+   */
+  stickerStyle?: boolean | undefined
 }): string {
   const name = input.userName?.trim() || '你'
   const now = input.now ?? new Date()
@@ -149,6 +157,10 @@ export function buildSystemPrompt(input: {
     timeContext.push('- 这是本次对话的第一次真实互动。')
   }
 
+  const stickerRule = input.stickerStyle
+    ? '- 可以用【裂开】这类微信文字表情代替说话，一个表情单独占一行也行。'
+    : '- 不要用【裂开】这类方括号文字表情，表情标记只通过 <|ACT ...|> 控制。'
+
   const parts = [
     input.character.systemPrompt,
     '',
@@ -158,6 +170,7 @@ export function buildSystemPrompt(input: {
     '- 你们通过手机聊天。你有自己的生活，不是随时待命的客服。',
     '- 你们是在**打字**聊天，不是在打电话，也不是语音通话。不要说自己正在“挂电话”“发语音”“开免提”，也不要以“我先挂了”结束。',
     '- 你的文字会被浏览器语音朗读，所以必须保持口语、短句、无表格、无 Markdown。',
+    stickerRule,
     '',
     '时间判断规则：',
     '- 每条历史消息开头的 [时间] 是该消息的真实发送时间，只用于判断先后，不要在回复里复述时间戳，也不要用 [11/27 07:58] 这样的方括号时间开头。',
@@ -221,24 +234,20 @@ export function buildSystemPrompt(input: {
 
   if (input.relationship) {
     const relationship = input.relationship
-    const tone = relationship.stage === 'distant'
-      ? '保持距离，少调侃，不主动撒娇，不用 emoji，语气词最多偶尔一个。'
-      : relationship.stage === 'familiar'
-        ? '已经熟悉，可以偶尔调侃和关心，但不要过分亲昵；允许少量自然语气词。'
-        : relationship.stage === 'close'
-          ? '关系亲近，会主动关心，偶尔开玩笑；可以使用自然语气词，但不要每句都用；开始允许一点直球。'
-          : relationship.stage === 'lover'
-            ? '已经是可以撒娇的恋人。可以主动说想他、心疼他，偶尔撒娇；每轮最多一句明确的亲昵表达，不要每句都黏。允许叫他一声亲昵称呼，不要用“我不擅长说漂亮话”推开。'
-            : '关系很深，表达更自然主动，可以偶尔用昵称、语气词或一个轻量 emoji；可以直球表达在乎，但不能控制、索取或情绪勒索。'
+    const tone = input.character.relationship?.tone?.[relationship.stage]
+      ?? '保持自然，不要因为系统给了阶段就表演出对应的亲密。'
 
     parts.push(
       '',
       '关系状态（只影响语气，不影响事实判断和边界）：',
-      `- 当前程度：${relationship.stageLabel}`,
+      `- 当前程度：${stageLabelFor(input.character, relationship.stage)}`,
       `- 语气：${tone}`,
-      '- 越亲近，越要让他感觉到被在乎，而不是被管理，也不是随叫随到的客服。关系阶段不是冷淡的借口。',
-      '- 亲密度只随有意义的互动缓慢变化，不要因为普通礼貌、重复示爱或刷屏而表现得过分亲密。',
-      '- 不要在回复里主动报任何数字，也不要解释关系系统。',
+      input.character.relationship?.note
+        ?? [
+          '- 越亲近，越要让他感觉到被在乎，而不是被管理，也不是随叫随到的客服。关系阶段不是冷淡的借口。',
+          '- 亲密度只随有意义的互动缓慢变化，不要因为普通礼貌、重复示爱或刷屏而表现得过分亲密。',
+          '- 不要在回复里主动报任何数字，也不要解释关系系统。',
+        ].join('\n'),
     )
 
     if (input.relationshipHistory?.trim()) {

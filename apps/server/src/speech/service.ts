@@ -19,9 +19,9 @@ export interface SpeechServiceOptions {
  * Chooses a synthesizer and exposes the pieces the routes need.
  *
  * Provider selection is deliberately boring: `auto` means "use what is
- * configured", and an explicit `azure` with no key is a startup-time
- * misconfiguration that the env schema already refuses, so the only failure
- * here is a voice name that belongs to the other provider.
+ * configured", and an explicit `azure` with no key is refused at startup by the
+ * env schema, so the only failure here is a voice name that belongs to the
+ * other provider.
  */
 export class SpeechService {
   readonly defaultVoice: string
@@ -68,7 +68,41 @@ export class SpeechService {
         return [] as SpeechVoice[]
       }
     }))
-    return lists.flat()
+    // Azure and Edge both carry e.g. `zh-CN-XiaoxiaoNeural`. Keeping both
+    // entries gives the picker two <option>s with the same value: selecting
+    // the second fires no change event and the label is ambiguous. Azure is
+    // listed first and wins the duplicate.
+    const seen = new Set<string>()
+    return lists.flat().filter((voice) => {
+      if (seen.has(voice.id))
+        return false
+      seen.add(voice.id)
+      return true
+    })
+  }
+
+  /**
+   * The default voice, adjusted if the active provider cannot speak it.
+   *
+   * A card may name its own voice; Edge carries it, Azure carries it too, but a
+   * character may pick a voice only one side has. Reporting an unreachable
+   * default as "selected" would make the picker lie and the first reply fail.
+   */
+  async resolvedDefaultVoice(catalogue?: SpeechVoice[]): Promise<string> {
+    try {
+      const voices = catalogue ?? await this.voices()
+      if (voices.some(voice => voice.id === this.defaultVoice))
+        return this.defaultVoice
+      // Prefer the same provider's first Chinese voice, then anything at all.
+      const active = this.active.id
+      return voices.find(voice => voice.provider === active && /^zh/i.test(voice.locale))?.id
+        ?? voices.find(voice => /^zh/i.test(voice.locale))?.id
+        ?? voices[0]?.id
+        ?? this.defaultVoice
+    }
+    catch {
+      return this.defaultVoice
+    }
   }
 
   /**

@@ -62,3 +62,21 @@ describe('speech service provider selection', () => {
     expect(service.active.id).toBe('edge')
   })
 })
+
+describe('voice catalogue for the picker', () => {
+  it('lists each voice id once when Azure and Edge overlap', async () => {
+    const service = new SpeechService({
+      provider: 'auto',
+      defaultVoice: 'zh-CN-XiaoxiaoNeural',
+      azureKey: 'test-key',
+      azureRegion: 'eastasia',
+    })
+    // Turn Azure's list into a stub with one id shared with Edge.
+    const shared = { id: 'zh-CN-XiaoxiaoNeural', label: 'X', locale: 'zh-CN', gender: 'female' as const, styles: [], provider: 'azure' as const }
+    ;(service as unknown as { azure: { voices: () => Promise<unknown[]> } }).azure.voices = async () => [shared]
+
+    const voices = await service.voices()
+    expect(voices.filter(voice => voice.id === 'zh-CN-XiaoxiaoNeural')).toHaveLength(1)
+    expect(voices[0]?.provider).toBe('azure')
+  })
+})

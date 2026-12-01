@@ -85,3 +85,24 @@ describe('SqliteRelationshipStore', () => {
     expect(store.recentShifts('mai', 2)).toHaveLength(2)
   })
 })
+
+describe('per-character stage wording', () => {
+  it('uses the card initial affinity and labels without touching the defaults', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-relationship-label-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+    const store = new SqliteRelationshipStore(database, {
+      initialAffinity: 42,
+      labels: { close: '聊得来', lover: '有点越界' },
+    })
+
+    const initial = store.get('second')
+    expect(initial.affinity).toBe(42)
+    expect(initial.stage).toBe('close')
+    expect(initial.stageLabel).toBe('聊得来')
+
+    const defaultStore = new SqliteRelationshipStore(database)
+    expect(defaultStore.get('mai').stageLabel).toBe('亲近')
+  })
+})

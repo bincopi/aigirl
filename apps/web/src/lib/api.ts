@@ -1,4 +1,5 @@
 import type {
+  CharacterListResponse,
   ChatStreamEvent,
   CompactRequest,
   CompactResponse,
@@ -10,6 +11,8 @@ import type {
   MemoryType,
   RelationshipSnapshot,
 } from '@aigirl/shared'
+
+import { characterHeaders } from './active-character'
 
 const STREAM_IDLE_TIMEOUT_MS = 60_000
 
@@ -45,7 +48,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(url)
+  const response = await fetch(url, { headers: characterHeaders() })
   if (!response.ok)
     throw new Error(await readError(response))
   return await response.json() as T
@@ -53,6 +56,10 @@ async function getJson<T>(url: string): Promise<T> {
 
 export function fetchHealth() {
   return getJson<HealthResponse>('/api/v1/health')
+}
+
+export function fetchCharacters() {
+  return getJson<CharacterListResponse>('/api/v1/characters')
 }
 
 export function fetchConversationHistory(): Promise<{
@@ -80,7 +87,7 @@ export async function fetchMemory(): Promise<MemoryEntry[]> {
 export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
   const response = await fetch('/api/v1/memory', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
     body: JSON.stringify(input),
   })
   if (!response.ok)
@@ -92,6 +99,7 @@ export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
 export async function deleteMemory(id: string): Promise<void> {
   const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    headers: characterHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -100,6 +108,7 @@ export async function deleteMemory(id: string): Promise<void> {
 export async function clearMemory(): Promise<void> {
   const response = await fetch('/api/v1/memory', {
     method: 'DELETE',
+    headers: characterHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -112,6 +121,7 @@ export async function fetchMemoryStats(): Promise<MemoryStats> {
 export async function confirmMemory(id: string): Promise<MemoryEntry> {
   const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}/confirm`, {
     method: 'POST',
+    headers: characterHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -122,6 +132,7 @@ export async function confirmMemory(id: string): Promise<MemoryEntry> {
 export async function rejectMemory(id: string): Promise<void> {
   const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}/reject`, {
     method: 'POST',
+    headers: characterHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -136,7 +147,7 @@ export async function correctMemory(id: string, input: {
 }): Promise<MemoryEntry> {
   const response = await fetch(`/api/v1/memory/${encodeURIComponent(id)}/correct`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
     body: JSON.stringify(input),
   })
   if (!response.ok)
@@ -152,7 +163,7 @@ export async function compactContext(input: {
 }): Promise<CompactResponse> {
   const response = await fetch('/api/v1/compact', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
     body: JSON.stringify({
       messages: input.messages,
       ...(input.context ? { context: input.context } : {}),
@@ -183,7 +194,7 @@ export async function streamChat(input: {
 }): Promise<void> {
   const response = await fetch('/api/v1/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
     body: JSON.stringify({
       messages: input.messages,
       ...(input.context ? { context: input.context } : {}),

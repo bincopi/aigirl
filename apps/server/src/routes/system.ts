@@ -1,23 +1,30 @@
 import { Hono } from 'hono'
 
-import { character } from '../character'
 import { env } from '../env'
 
-import type { HealthResponse, MemoryStore } from '@aigirl/shared'
-import type { SpeechService } from '../speech/service'
+import type { HealthResponse } from '@aigirl/shared'
+import type { AppEnv, CharacterHubLike } from '../runtime'
 
-export function createSystemRoute(memoryStore: MemoryStore, speech: SpeechService) {
-  const route = new Hono()
+export function createSystemRoute(hub: CharacterHubLike) {
+  const route = new Hono<AppEnv>()
 
   route.get('/health', async (c) => {
+    const runtime = c.get('runtime')
+    const { character, memoryStore, speech } = runtime
     const stats = await memoryStore.stats()
     const response: HealthResponse = {
       ok: true,
       character: {
         id: character.id,
         name: character.name,
+        nameEn: character.nameEn,
         tagline: character.tagline,
         greeting: character.greeting,
+        ...(character.hourlyGreetings ? { hourlyGreetings: character.hourlyGreetings } : {}),
+        ...(character.suggestions ? { suggestions: character.suggestions } : {}),
+        ...(character.relationship?.guide ? { stageGuide: character.relationship.guide } : {}),
+        ...(character.relationship?.labels ? { stageLabels: character.relationship.labels } : {}),
+        ...(character.relationship?.note ? { stageNote: character.relationship.note } : {}),
       },
       capabilities: {
         chat: Boolean(env.OPENAI_API_KEY),
@@ -53,6 +60,10 @@ export function createSystemRoute(memoryStore: MemoryStore, speech: SpeechServic
       },
       memoryCount: stats.active,
       candidateCount: stats.candidates,
+      characters: {
+        defaultId: hub.defaultCharacter.id,
+        available: hub.availableIds,
+      },
     }
     return c.json(response)
   })

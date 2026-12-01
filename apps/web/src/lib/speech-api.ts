@@ -1,5 +1,7 @@
 import type { TtsVoicesResponse } from '@aigirl/shared'
 
+import { characterHeaders } from './active-character'
+
 /** Sentence-level requests: the first one starts playing in about a second. */
 const REQUEST_TIMEOUT_MS = 20_000
 
@@ -21,7 +23,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 export async function fetchTtsVoices(signal?: AbortSignal): Promise<TtsVoicesResponse> {
-  const response = await fetch('/api/v1/tts/voices', signal ? { signal } : undefined)
+  const response = await fetch('/api/v1/tts/voices', { headers: characterHeaders(), ...(signal ? { signal } : {}) })
   if (!response.ok)
     throw new TtsUnavailableError(await readError(response))
   return await response.json() as TtsVoicesResponse
@@ -46,7 +48,7 @@ export async function fetchSpeech(
   try {
     const response = await fetch('/api/v1/tts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...characterHeaders() },
       body: JSON.stringify(input),
       signal: controller.signal,
     })

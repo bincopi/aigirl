@@ -3,6 +3,7 @@ import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 
 import { createChatRoute } from './routes/chat'
+import { createCharacterListRoute } from './routes/characters'
 import { createCompactRoute } from './routes/compact'
 import { createConversationRoute } from './routes/conversation'
 import { createMemoryRoute } from './routes/memory'
@@ -10,51 +11,46 @@ import { createRelationshipRoute } from './routes/relationship'
 import { createSpeechRoute } from './routes/speech'
 import { createSystemRoute } from './routes/system'
 import { createLifeRoute } from './routes/life'
+import { CHARACTER_HEADER, resolveRequestRuntime } from './runtime'
 
-import type { MemoryStore } from '@aigirl/shared'
-import type { OpenAICompatibleRuntime } from './chat/openai'
-import type { ContextCompactorLike } from './context/compactor'
-import type { SqliteConversationStore } from './conversation/sqlite-store'
-import type { MemoryExtractor } from './memory/extractor'
-import type { SqliteRelationshipStore } from './relationship/sqlite-store'
-import type { SpeechService } from './speech/service'
-import type { LifeEngine } from './life/engine'
+import type { AppEnv, CharacterHubLike } from './runtime'
 
 export function createApp(input: {
-  runtime: OpenAICompatibleRuntime
-  memoryStore: MemoryStore
-  compactor: ContextCompactorLike
-  conversationStore: SqliteConversationStore
-  memoryExtractor: MemoryExtractor
-  relationshipStore: SqliteRelationshipStore
-  speech: SpeechService
-  lifeEngine: LifeEngine
+  hub: CharacterHubLike
 }) {
-  const app = new Hono()
+  const app = new Hono<AppEnv>()
 
   app.use('*', logger())
+
+  /*
+   * Resolve which character a request is about before any route runs.
+   *
+   * The client sends `X-Character-Id` (the picker's selection). Resolving here,
+   * once, means every route reads the same bundle from `c.get('runtime')` and
+   * none of them can accidentally use another card's stores. Server-side
+   * mutable "active character" would make two open tabs fight over one choice;
+   * a per-request header does not.
+   */
+  app.use('/api/*', async (c, next) => {
+    c.set('runtime', resolveRequestRuntime(input.hub, c.req.header(CHARACTER_HEADER)))
+    await next()
+  })
+
   app.use('/api/*', cors({
     origin: ['http://localhost:5173', 'http://127.0.0.1:5173'],
     allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type'],
+    allowHeaders: ['Content-Type', CHARACTER_HEADER],
   }))
 
-  app.route('/api/v1', createSystemRoute(input.memoryStore, input.speech))
-  app.route('/api/v1/memory', createMemoryRoute(input.memoryStore))
-  app.route('/api/v1/relationship', createRelationshipRoute(input.relationshipStore))
-  app.route('/api/v1/compact', createCompactRoute(input.memoryStore, input.compactor))
-  app.route('/api/v1/conversation', createConversationRoute(input.conversationStore))
-  app.route('/api/v1/life', createLifeRoute(input.lifeEngine))
-  app.route('/api/v1', createSpeechRoute(input.speech))
-  app.route('/api/v1/chat', createChatRoute(
-    input.runtime,
-    input.memoryStore,
-    input.compactor,
-    input.conversationStore,
-    input.memoryExtractor,
-    input.relationshipStore,
-    input.lifeEngine,
-  ))
+  app.route('/api/v1/characters', createCharacterListRoute(input.hub))
+  app.route('/api/v1', createSystemRoute(input.hub))
+  app.route('/api/v1/memory', createMemoryRoute())
+  app.route('/api/v1/relationship', createRelationshipRoute())
+  app.route('/api/v1/compact', createCompactRoute())
+  app.route('/api/v1/conversation', createConversationRoute())
+  app.route('/api/v1/life', createLifeRoute())
+  app.route('/api/v1', createSpeechRoute())
+  app.route('/api/v1/chat', createChatRoute())
 
   app.notFound((c) => {
     return c.json({

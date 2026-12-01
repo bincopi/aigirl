@@ -76,3 +76,43 @@ export interface LifeTodaySnapshot {
   pastDays?: Array<{ date: string, summary: string }> | undefined
   context: string
 }
+
+/**
+ * Everything that differs between one character's days and another's.
+ *
+ * The engine (mood, energy, catch-up, sharing) is shared; only the raw
+ * material is swapped. A card may name a built-in preset, or carry its own
+ * template set — the second path is how a character kept out of the public
+ * repository still gets her own schedule.
+ */
+export interface LifeBlockTemplate {
+  kind: LifeBlockKind
+  title: string
+  start: readonly [number, number]
+  end: readonly [number, number]
+}
+
+export interface LifeWorkVariant {
+  title: string
+  location: string
+  thread: string
+}
+
+export interface LifeTemplateSet {
+  weekday: readonly LifeBlockTemplate[]
+  friday: readonly LifeBlockTemplate[]
+  saturday: readonly LifeBlockTemplate[]
+  sunday: readonly LifeBlockTemplate[]
+  workVariants: readonly LifeWorkVariant[]
+  personalPlaces: readonly string[]
+  workOutcomes: readonly string[]
+  socialOutcomes: readonly string[]
+  personalOutcomes: readonly string[]
+  routineOutcomes: readonly string[]
+  mealOutcomes: readonly string[]
+  restOutcomes: readonly string[]
+  freeOutcomes: readonly string[]
+  /** How a work block is reported in an event title / summary. */
+  workEventTitle: (variant: LifeWorkVariant) => string
+  workEventSummary: (variant: LifeWorkVariant) => string
+}

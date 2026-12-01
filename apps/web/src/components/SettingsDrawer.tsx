@@ -5,10 +5,12 @@ import {
   Heart,
   Layers,
   SlidersHorizontal,
+  UserRound,
   Volume2,
   X,
 } from 'lucide-react'
 
+import { CharacterSettings } from './settings/CharacterSettings'
 import { ContextSettings } from './settings/ContextSettings'
 import { DataSettings } from './settings/DataSettings'
 import { MemorySettings } from './settings/MemorySettings'
@@ -16,12 +18,17 @@ import { ModelSettings } from './settings/ModelSettings'
 import { RelationshipSettings } from './settings/RelationshipSettings'
 import { VoiceSettings } from './settings/VoiceSettings'
 
+export type SettingsTabId = 'character' | 'model' | 'voice' | 'context' | 'relationship' | 'memory' | 'data'
+
 interface SettingsDrawerProps {
   open: boolean
   onClose: () => void
+  /** Tab to show when the drawer opens (the stage opens 角色 directly). */
+  initialTab?: SettingsTabId | undefined
 }
 
 const tabs = [
+  { id: 'character', label: '角色', icon: UserRound },
   { id: 'model', label: '模型', icon: SlidersHorizontal },
   { id: 'voice', label: '语音', icon: Volume2 },
   { id: 'context', label: '上下文', icon: Layers },
@@ -32,9 +39,16 @@ const tabs = [
 
 type TabId = (typeof tabs)[number]['id']
 
-export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
-  const [activeTab, setActiveTab] = useState<TabId>('model')
+export function SettingsDrawer({ open, onClose, initialTab }: SettingsDrawerProps) {
+  const [activeTab, setActiveTab] = useState<TabId>('character')
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+
+  // Re-opening via a different entry point (the stage's switch button) has to
+  // land on that tab, not on whatever was open last time.
+  useEffect(() => {
+    if (open && initialTab)
+      setActiveTab(initialTab)
+  }, [open, initialTab])
 
   useEffect(() => {
     if (!open)
@@ -91,6 +105,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
         </nav>
 
         <div className="settings-body">
+          {activeTab === 'character' && <CharacterSettings />}
           {activeTab === 'model' && <ModelSettings />}
           {activeTab === 'voice' && <VoiceSettings />}
           {activeTab === 'context' && <ContextSettings />}
