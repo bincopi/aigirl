@@ -12,6 +12,16 @@ interface SettingsState {
   autoCompact: boolean
   live2dModel: string
   /**
+   * The user's chat background, as a data URL; empty means the built-in stage.
+   * Downscaled before it gets here — see `lib/chat-background.ts`.
+   */
+  chatBackground: string
+  /**
+   * How strongly the background shows. The default keeps her readable against
+   * it; 0 hides the image and leaves the built-in stage.
+   */
+  backgroundOpacity: number
+  /**
    * Where the voice comes from.
    *
    * `server` gives a consistent voice on every device and is the default once
@@ -33,6 +43,8 @@ interface SettingsState {
   setUserName: (value: string) => void
   setAutoCompact: (value: boolean) => void
   setLive2dModel: (value: string) => void
+  setChatBackground: (value: string) => void
+  setBackgroundOpacity: (value: number) => void
   setSpeechEngine: (value: 'server' | 'browser') => void
   setServerVoice: (characterId: string, value: string) => void
   reset: () => void
@@ -48,6 +60,8 @@ const defaults = {
   userName: '',
   autoCompact: true,
   live2dModel: 'haru',
+  chatBackground: '',
+  backgroundOpacity: 0.55,
   speechEngine: 'server' as const,
   serverVoices: {},
 }
@@ -65,6 +79,8 @@ export const useSettingsStore = create<SettingsState>()(
       setUserName: value => set({ userName: value }),
       setAutoCompact: value => set({ autoCompact: value }),
       setLive2dModel: value => set({ live2dModel: value }),
+      setChatBackground: value => set({ chatBackground: value }),
+      setBackgroundOpacity: value => set({ backgroundOpacity: Math.min(1, Math.max(0, value)) }),
       setSpeechEngine: value => set({ speechEngine: value }),
       setServerVoice: (characterId, value) => set(state => ({
         serverVoices: value
@@ -86,6 +102,8 @@ export const useSettingsStore = create<SettingsState>()(
         userName: state.userName,
         autoCompact: state.autoCompact,
         live2dModel: state.live2dModel,
+        chatBackground: state.chatBackground,
+        backgroundOpacity: state.backgroundOpacity,
         speechEngine: state.speechEngine,
         serverVoices: state.serverVoices,
       }),

@@ -198,6 +198,9 @@ Gradle 首次运行需要下载 591 MB 的分发包。本机已缓存在
   `/audio/speech` 的地址后，`speech/phone.ts` 会注入 `HttpSpeechSynthesizer`，
   `/api/v1/tts` 就能用了；没填时它回 503，前端自动退回系统语音。
 - 附件在手机上是 blob URL（`lib/use-attachment-url.ts`），不是可直接分享的服务器链接。
+- 聊天背景（设置 → 外观）不经过任何服务端：选中的图片在页面里缩到最长边 1440 像素后，
+  以 data URL 存进同一个 localStorage。手机和电脑各自独立，换设备要重新选图；
+  清理站点数据会一起清掉。
 - 修改 API Key 或接口地址后需要重新打开 App：Worker 在页面加载时已按旧配置启动。
   数据库在 OPFS 里，重开不会丢。设置里的「测试连接」用的是表单里当前填的值，
   不需要先保存。

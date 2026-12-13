@@ -5,11 +5,13 @@ import {
   Heart,
   Layers,
   SlidersHorizontal,
+  Sparkles,
   UserRound,
   Volume2,
   X,
 } from 'lucide-react'
 
+import { AppearanceSettings } from './settings/AppearanceSettings'
 import { CharacterSettings } from './settings/CharacterSettings'
 import { ContextSettings } from './settings/ContextSettings'
 import { DataSettings } from './settings/DataSettings'
@@ -18,7 +20,7 @@ import { ModelSettings } from './settings/ModelSettings'
 import { RelationshipSettings } from './settings/RelationshipSettings'
 import { VoiceSettings } from './settings/VoiceSettings'
 
-export type SettingsTabId = 'character' | 'model' | 'voice' | 'context' | 'relationship' | 'memory' | 'data'
+export type SettingsTabId = 'character' | 'appearance' | 'model' | 'voice' | 'context' | 'relationship' | 'memory' | 'data'
 
 interface SettingsDrawerProps {
   open: boolean
@@ -29,6 +31,7 @@ interface SettingsDrawerProps {
 
 const tabs = [
   { id: 'character', label: '角色', icon: UserRound },
+  { id: 'appearance', label: '外观', icon: Sparkles },
   { id: 'model', label: '模型', icon: SlidersHorizontal },
   { id: 'voice', label: '语音', icon: Volume2 },
   { id: 'context', label: '上下文', icon: Layers },
@@ -106,6 +109,7 @@ export function SettingsDrawer({ open, onClose, initialTab }: SettingsDrawerProp
 
         <div className="settings-body">
           {activeTab === 'character' && <CharacterSettings />}
+          {activeTab === 'appearance' && <AppearanceSettings />}
           {activeTab === 'model' && <ModelSettings />}
           {activeTab === 'voice' && <VoiceSettings />}
           {activeTab === 'context' && <ContextSettings />}

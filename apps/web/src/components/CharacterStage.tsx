@@ -21,6 +21,8 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
   const speaking = useChatStore(state => state.speaking)
   const live2dModelId = useSettingsStore(state => state.live2dModel)
   const live2dModel = findLive2DModel(live2dModelId)
+  const chatBackground = useSettingsStore(state => state.chatBackground)
+  const backgroundOpacity = useSettingsStore(state => state.backgroundOpacity)
   // A card owns its artwork. Rendering the bundled Haru under a name she was
   // not drawn for reads as the wrong person entirely, so a card without
   // transparent-tachie art gets a quiet initial-only stage instead.
@@ -36,6 +38,20 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
 
   return (
     <main className={`stage ${speaking ? 'is-speaking' : ''}`}>
+      {chatBackground && (
+        /* Her own layer below the glow and the grain: the two built-in light
+         * effects stay on top so they read as the room's lighting rather than
+         * as damage to the photo. Opacity is user-set because a bright photo
+         * behind a bright tachie needs more veiling than a dark one. */
+        <div
+          className="stage-background"
+          aria-hidden="true"
+          style={{
+            backgroundImage: `url(${chatBackground})`,
+            opacity: backgroundOpacity,
+          }}
+        />
+      )}
       <div className="stage-glow" aria-hidden="true" />
       <div className="stage-window" aria-hidden="true" />
       <div className="stage-grain" aria-hidden="true" />
