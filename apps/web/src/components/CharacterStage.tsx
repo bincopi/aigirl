@@ -23,6 +23,7 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
   const live2dModel = findLive2DModel(live2dModelId)
   const chatBackground = useSettingsStore(state => state.chatBackground)
   const backgroundOpacity = useSettingsStore(state => state.backgroundOpacity)
+  const showCharacter = useSettingsStore(state => state.showCharacter)
   // A card owns its artwork. Rendering the bundled Haru under a name she was
   // not drawn for reads as the wrong person entirely, so a card without
   // transparent-tachie art gets a quiet initial-only stage instead.
@@ -90,7 +91,7 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
       </button>
 
       <div className="stage-character">
-        {!hasArtwork && (
+        {showCharacter && !hasArtwork && (
           <div className="stage-placeholder is-portrait">
             <div className="placeholder-orbit orbit-one" aria-hidden="true" />
             <div className="placeholder-orbit orbit-two" aria-hidden="true" />
@@ -99,7 +100,7 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
           </div>
         )}
 
-        {hasArtwork && live2dStatus !== 'failed' && (
+        {showCharacter && hasArtwork && live2dStatus !== 'failed' && (
           <Live2DStage
             modelUrl={live2dModel.url}
             framing={live2dModel.framing}
@@ -110,7 +111,7 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
           />
         )}
 
-        {hasArtwork && live2dStatus === 'failed' && (
+        {showCharacter && hasArtwork && live2dStatus === 'failed' && (
           <div className="stage-placeholder">
             <div className="placeholder-orbit orbit-one" aria-hidden="true" />
             <div className="placeholder-orbit orbit-two" aria-hidden="true" />
@@ -123,7 +124,7 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
           </div>
         )}
 
-        {hasArtwork && live2dStatus === 'loading' && (
+        {showCharacter && hasArtwork && live2dStatus === 'loading' && (
           <div className="stage-loading">
             <span className="stage-loading-dot" aria-hidden="true" />
             正在唤醒{character.name}…

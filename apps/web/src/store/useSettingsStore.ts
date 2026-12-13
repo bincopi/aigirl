@@ -22,6 +22,12 @@ interface SettingsState {
    */
   backgroundOpacity: number
   /**
+   * Whether the Live2D figure is drawn over the stage. Off leaves the room,
+   * the chat and the background alone — the way to actually see a picked photo
+   * of a scene rather than a person standing in front of it.
+   */
+  showCharacter: boolean
+  /**
    * Where the voice comes from.
    *
    * `server` gives a consistent voice on every device and is the default once
@@ -45,6 +51,7 @@ interface SettingsState {
   setLive2dModel: (value: string) => void
   setChatBackground: (value: string) => void
   setBackgroundOpacity: (value: number) => void
+  setShowCharacter: (value: boolean) => void
   setSpeechEngine: (value: 'server' | 'browser') => void
   setServerVoice: (characterId: string, value: string) => void
   reset: () => void
@@ -62,6 +69,7 @@ const defaults = {
   live2dModel: 'haru',
   chatBackground: '',
   backgroundOpacity: 0.55,
+  showCharacter: true,
   speechEngine: 'server' as const,
   serverVoices: {},
 }
@@ -81,6 +89,7 @@ export const useSettingsStore = create<SettingsState>()(
       setLive2dModel: value => set({ live2dModel: value }),
       setChatBackground: value => set({ chatBackground: value }),
       setBackgroundOpacity: value => set({ backgroundOpacity: Math.min(1, Math.max(0, value)) }),
+      setShowCharacter: value => set({ showCharacter: value }),
       setSpeechEngine: value => set({ speechEngine: value }),
       setServerVoice: (characterId, value) => set(state => ({
         serverVoices: value
@@ -104,6 +113,7 @@ export const useSettingsStore = create<SettingsState>()(
         live2dModel: state.live2dModel,
         chatBackground: state.chatBackground,
         backgroundOpacity: state.backgroundOpacity,
+        showCharacter: state.showCharacter,
         speechEngine: state.speechEngine,
         serverVoices: state.serverVoices,
       }),

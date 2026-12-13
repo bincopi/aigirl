@@ -21,6 +21,8 @@ export function AppearanceSettings() {
   const backgroundOpacity = useSettingsStore(state => state.backgroundOpacity)
   const setChatBackground = useSettingsStore(state => state.setChatBackground)
   const setBackgroundOpacity = useSettingsStore(state => state.setBackgroundOpacity)
+  const showCharacter = useSettingsStore(state => state.showCharacter)
+  const setShowCharacter = useSettingsStore(state => state.setShowCharacter)
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -104,6 +106,27 @@ export function AppearanceSettings() {
           </label>
         )}
       </div>
+
+      {chatBackground && (
+        <>
+          <div className="settings-section-head is-spaced">
+            <h3>舞台</h3>
+            <p>背景图铺满整个舞台，她站在上面。想把背景看清楚就把她收起来。</p>
+          </div>
+          <button
+            type="button"
+            className={`toggle-row ${showCharacter ? 'is-on' : ''}`}
+            onClick={() => setShowCharacter(!showCharacter)}
+            aria-pressed={showCharacter}
+          >
+            <span>
+              <strong>显示角色</strong>
+              <small>关掉后舞台只留背景，对话和语音不受影响；随时可以再打开。</small>
+            </span>
+            <i aria-hidden="true" />
+          </button>
+        </>
+      )}
 
       <div className="settings-note">
         <p>图片会自动缩小到最长边 1440 像素再保存，电话拍的几 MB 原图也放得下。</p>
