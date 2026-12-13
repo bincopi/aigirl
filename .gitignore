@@ -31,3 +31,6 @@ apps/web/public/live2d/march7/
 
 # 开发者的原始需求文档，不上传
 开发者给的文件/
+
+# 会话交接（handoff 插件）：本机进度，不进版本库。
+.claude/handoff/
