@@ -33,6 +33,13 @@ function abortError(): Error {
 }
 
 export interface PhoneTransportOptions {
+  /**
+   * Builds the Worker. Supplied by the caller (`main.tsx`) because the
+   * constructor has to sit next to the `import.meta.url` expression for Vite
+   * to compile the worker, and putting that expression in this module would
+   * make the laptop build compile the server as well. See `server-worker.ts`.
+   */
+  createWorker: () => Worker
   /** Settings sent to the Worker before anything else; see `phone-settings.ts`. */
   settings: Record<string, string | undefined>
   /** Called with the Worker's boot line and any crash message. */
@@ -47,7 +54,7 @@ export interface PhoneTransportOptions {
  * whole backend just died.
  */
 export function startPhoneTransport(options: PhoneTransportOptions): () => void {
-  const worker = new Worker(new URL('../../../server/src/phone/worker.ts', import.meta.url), { type: 'module' })
+  const worker = options.createWorker()
   const pending = new Map<number, Pending>()
   let nextId = 1
 

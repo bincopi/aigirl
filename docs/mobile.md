@@ -164,7 +164,8 @@ npm run dev
 
 ### 构建
 
-一条命令出 APK（需要 JDK 17+、Android SDK 和已加进 PATH 的 `adb`）：
+一条命令出 APK（需要 **Node 24+**、JDK 17+、Android SDK 和已加进 PATH 的 `adb`；Capacitor CLI
+在 Node 22 上会直接报 `requires NodeJS >=24.0.0`，用 `nvm use` 切到仓库 `.nvmrc` 写的版本）：
 
 ```bash
 cd apps/web
@@ -175,6 +176,12 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 `android:apk` = `build:phone`（`vite.phone.config.ts` → `dist-phone`）+ `cap sync android`
 + `./gradlew assembleDebug`。只想同步网页产物不进 Gradle 时用 `npm run android:sync`。
+
+两个入口文件是分开的：`index.html` 两边都写 `/src/main.tsx`，手机配置把这个路径 alias 到
+`main.phone.tsx`（会启动 Worker），桌面构建用的 `main.tsx` 里没有任何 Worker 引用。这不是
+整洁癖——Rollup 会顺着 import 把可达的 chunk 全打进去，Worker 会拖进整个 Hono 服务端和
+`node:sqlite`，浏览器构建直接失败（CI 就是这么红过一次）。运行时的 `if (phone)` 挡不住
+打包器，只有"压根没有这个 import"才挡得住。
 
 产物里有 `worker-*.js`（服务端 + 路由）、`sqlite3-*.wasm`（860 KB）、页面资源，
 以及 `public/live2d` 里留下的模型。**Live2D 模型是体积大头**：现在 `public/live2d` 共 48 MB，

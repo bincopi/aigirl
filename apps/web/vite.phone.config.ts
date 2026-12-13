@@ -15,6 +15,19 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   /*
+   * The phone entry, chosen by alias.
+   *
+   * `index.html` names `/src/main.tsx` in both builds; here that path is
+   * `main.phone.tsx`, which starts the server Worker. Keeping the Worker import
+   * inside a phone-only module is what keeps it out of the laptop bundle — see
+   * `vite.config.ts`.
+   */
+  resolve: {
+    alias: [
+      { find: /^\/src\/main\.tsx$/, replacement: '/src/main.phone.tsx' },
+    ],
+  },
+  /*
    * Relative asset URLs.
    *
    * Capacitor serves the bundle from `https://localhost/`, and everything Vite
@@ -26,7 +39,7 @@ export default defineConfig({
    * proxy worker and the server worker side by side.
    */
   base: './',
-  // Consumed by `lib/phone-build.ts` to decide whether to start the Worker.
+  // Still read by the UI (`lib/phone-build.ts`) to pick phone-only screens.
   define: {
     'import.meta.env.VITE_PHONE': JSON.stringify('1'),
   },

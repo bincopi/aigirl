@@ -3,6 +3,17 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react()],
+  /*
+   * The laptop build does not carry the server Worker.
+   *
+   * `index.html` names `/src/main.tsx` for both builds. The phone config
+   * points that path at `main.phone.tsx`, which starts the server Worker; this
+   * config needs no alias because `main.tsx` already is the laptop entry — but
+   * the split exists so that no laptop chunk ever imports the Worker. Rollup
+   * bundles every chunk reachable from the entry, so a runtime
+   * `if (phoneBuild)` would not stop it from following the import, and the
+   * browser bundle would try to compile the Hono server's `node:sqlite`.
+   */
   server: {
     port: 5173,
     // Reachable from a phone on the same network while developing. The tunnel

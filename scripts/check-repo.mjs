@@ -26,7 +26,13 @@ const SKIP_DIRS = new Set([
 const CHECK_EXTENSIONS = ['.ts', '.tsx', '.mjs', '.css', '.md', '.html']
 // Third-party model assets and the original requirement notes are shipped
 // verbatim and must not be reformatted.
-const SKIP_PATHS = ['apps/web/public/live2d/', '开发者给的文件/', 'apps/web/android/app/src/main/assets/']
+const SKIP_PATHS = [
+  'apps/web/public/live2d/',
+  '开发者给的文件/',
+  'apps/web/android/app/src/main/assets/',
+  // Session handoff notes for the next Claude session: local state, git-ignored.
+  '.claude/handoff/',
+]
 const MAX_LINE_LENGTH = 160
 
 /** @type {string[]} */

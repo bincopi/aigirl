@@ -2,39 +2,19 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { App } from './App'
-import { hasPhoneModel, readPhoneSettings } from './lib/phone-settings'
-import { isPhoneBuild } from './lib/phone-build'
-import { startPhoneTransport } from './lib/worker-fetch'
 import './styles.css'
 
 /*
- * The phone bundle carries its own server. Swap `fetch` before the app's
- * modules run, so every existing `fetch(resolveUrl(...))` reaches the Worker
- * without the request layer knowing.
+ * The laptop entry.
  *
- * Without a key nothing can be answered except the health screen, but the
- * Worker is still started: it owns the database, and opening it early means the
- * settings screen can save a key and go straight to chatting.
+ * The phone build replaces this file with `main.phone.tsx` through a Vite
+ * alias; that entry also starts the server Worker. Keeping the Worker import
+ * out of this file is not cosmetic: Rollup bundles every chunk it can reach,
+ * and the Worker pulls in the Hono server with `node:sqlite` and `node:fs`,
+ * which cannot be compiled into a browser bundle. A runtime `if (phone)` does
+ * not stop Rollup from following the import — only not having the import does.
+ * This was the CI failure that came with the Android port.
  */
-if (isPhoneBuild()) {
-  const settings = readPhoneSettings()
-  startPhoneTransport({
-    settings: {
-      OPENAI_API_KEY: settings.OPENAI_API_KEY || undefined,
-      OPENAI_BASE_URL: settings.OPENAI_BASE_URL,
-      OPENAI_MODEL: settings.OPENAI_MODEL,
-      CHARACTER_ID: settings.CHARACTER_ID,
-      TTS_HTTP_URL: settings.TTS_HTTP_URL || undefined,
-      TTS_HTTP_KEY: settings.TTS_HTTP_KEY || undefined,
-      TTS_HTTP_MODEL: settings.TTS_HTTP_MODEL || undefined,
-      TTS_HTTP_VOICES: settings.TTS_HTTP_VOICES || undefined,
-    },
-    onLog: (message) => {
-      if (!hasPhoneModel(settings))
-        console.info(`[aigirl] ${message} (未填写 API Key，暂时不能对话)`)
-    },
-  })
-}
 
 const root = document.getElementById('root')
 if (!root)
