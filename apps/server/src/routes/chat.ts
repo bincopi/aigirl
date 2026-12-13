@@ -4,13 +4,14 @@ import { z } from 'zod'
 
 import { estimateRequestTokens, estimateTokens, getMessageKey, normalizeAssistantText, pruneContext, REQUEST_OVERHEAD_TOKENS } from '@aigirl/shared'
 
-import { env } from '../env'
+import { toBase64 } from '../bytes'
 import { formatShareContext, formatSleepReply } from '../life/share'
 import { buildSystemPrompt, formatGapToNext, formatMessageTimestamp } from '../prompt'
 import { formatRelationshipShifts } from '../relationship/shifts'
 import { conversationContextSchema, historyMessageSchema } from './schemas'
 
-import type { EmotionName, MemoryEntry } from '@aigirl/shared'
+import type { ChatAttachment, EmotionName, MemoryEntry } from '@aigirl/shared'
+import type { AttachmentStoreLike } from '../attachments/types'
 import type { QueuedShare } from '../life/store'
 import type { AppEnv } from '../runtime'
 
@@ -31,7 +32,90 @@ function hydrateStoredMessages(messages: z.infer<typeof chatSchema>['messages'])
     role: message.role,
     content: message.content,
     createdAt: message.createdAt ?? Date.now(),
+    ...(message.attachments?.length ? { attachments: message.attachments } : {}),
   }))
+}
+
+function attachmentLabel(attachment: ChatAttachment): string {
+  const kind = attachment.kind === 'image'
+    ? '图片'
+    : attachment.kind === 'text'
+      ? '文本文件'
+      : '文件'
+  return `[${kind}：${attachment.name}]`
+}
+
+/**
+ * Rewrite history into what the model actually sees.
+ *
+ * Text files are inlined, images are attached as data URLs, and everything else
+ * is named. Only the newest user turn gets its bytes sent: resending every past
+ * photo would multiply the request size for no benefit, so older turns keep
+ * their file names as context.
+ */
+async function preparePromptMessages(input: {
+  messages: ReturnType<typeof hydrateStoredMessages>
+  latestUserIndex: number
+  characterId: string
+  store: AttachmentStoreLike
+}): Promise<{
+  promptMessages: Array<{
+    id: string
+    role: 'user' | 'assistant'
+    content: string
+    createdAt: number
+    attachments?: ChatAttachment[]
+  }>
+  images: Map<string, string>
+}> {
+  const images = new Map<string, string>()
+  const promptMessages: Array<{
+    id: string
+    role: 'user' | 'assistant'
+    content: string
+    createdAt: number
+    attachments?: ChatAttachment[]
+  }> = []
+
+  for (const [index, message] of input.messages.entries()) {
+    const attachments = message.role === 'user' ? (message.attachments ?? []) : []
+    if (attachments.length === 0) {
+      promptMessages.push({ ...message })
+      continue
+    }
+
+    const isLatest = index === input.latestUserIndex
+    const parts: string[] = []
+    for (const attachment of attachments) {
+      // An image carries its own label only for older turns; the newest one is
+      // sent as pixels and needs no placeholder text.
+      if (attachment.kind === 'image' && isLatest) {
+        const loaded = await input.store.load(input.characterId, attachment.id)
+        if (loaded) {
+          images.set(
+            attachment.id,
+            `data:${loaded.attachment.mimeType};base64,${toBase64(loaded.bytes)}`,
+          )
+          continue
+        }
+      }
+      if (attachment.kind === 'text' && isLatest) {
+        const text = await input.store.loadText(input.characterId, attachment)
+        if (text !== undefined) {
+          parts.push(`以下是文件「${attachment.name}」的内容：\n${text}\n（文件结束）`)
+          continue
+        }
+      }
+      parts.push(attachmentLabel(attachment))
+    }
+
+    promptMessages.push({
+      ...message,
+      content: [message.content, ...parts].filter(part => part.trim().length > 0).join('\n'),
+    })
+  }
+
+  return { promptMessages, images }
 }
 
 export function createChatRoute() {
@@ -50,7 +134,7 @@ export function createChatRoute() {
     }
 
     const runtime = c.get('runtime')
-    const { character, memoryStore, lifeEngine, conversationStore, relationshipStore } = runtime
+    const { config, character, memoryStore, lifeEngine, conversationStore, relationshipStore } = runtime
 
     const storedMessages = hydrateStoredMessages(parsed.data.messages)
     // Drop covered ids whose messages already left the payload, so legacy
@@ -81,6 +165,13 @@ export function createChatRoute() {
     const conversationId = parsed.data.conversationId?.trim() || 'local-default'
     const assistantMessageId = parsed.data.assistantMessageId?.trim() || crypto.randomUUID()
 
+    const latestHasAttachments = (latestUser?.attachments?.length ?? 0) > 0
+    if (!latestUser?.content.trim() && !latestHasAttachments) {
+      return c.json({
+        error: { code: 'EMPTY_MESSAGE', message: '消息不能为空。' },
+      }, 400)
+    }
+
     conversationStore.ensureConversation(conversationId, character.id)
     for (const message of storedMessages) {
       conversationStore.upsertMessage({
@@ -89,6 +180,7 @@ export function createChatRoute() {
         role: message.role,
         content: message.content,
         createdAt: message.createdAt,
+        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       })
     }
 
@@ -168,18 +260,36 @@ export function createChatRoute() {
       relationshipHistory,
       shareContext,
       gapContext,
+      hasAttachments: latestHasAttachments,
     })
     // System prompt and framing only. History messages are counted by the
     // compactor from the same payload it decides to cut, so passing a total
     // here would double-count them and compact on every single turn.
     const basePromptTokens = estimateTokens(baseSystemPrompt) + REQUEST_OVERHEAD_TOKENS
-    const autoCompact = env.AUTO_COMPACT && (parsed.data.autoCompact ?? true)
+    const autoCompact = config.autoCompact && (parsed.data.autoCompact ?? true)
     const { compactor, runtime: modelRuntime, memoryExtractor } = runtime
     const inspection = compactor.inspect({
       messages: parsed.data.messages,
       context: requestContext,
       basePromptTokens,
       autoCompact,
+    })
+
+    const prepared = await preparePromptMessages({
+      messages: storedMessages,
+      latestUserIndex,
+      characterId: character.id,
+      store: runtime.attachmentStore,
+    })
+    const promptByIndex = new Map(prepared.promptMessages.map((message, index) => [index, message]))
+    const buildTimedMessages = (indexes: number[]) => indexes.map((index) => {
+      const message = promptByIndex.get(index)!
+      return {
+        ...message,
+        content: message.createdAt
+          ? `[${formatMessageTimestamp(message.createdAt)}] ${message.content}`
+          : message.content,
+      }
     })
 
     c.header('Cache-Control', 'no-cache, no-transform')
@@ -274,36 +384,28 @@ export function createChatRoute() {
           relationshipHistory,
           shareContext,
           gapContext,
+          hasAttachments: latestHasAttachments,
         })
         const covered = new Set(context?.coveredMessageIds ?? [])
-        let modelMessages = parsed.data.messages.filter((message, index) => (
-          !covered.has(getMessageKey(message, index))
-        ))
-
-        let timedMessages = modelMessages.map(message => ({
-          ...message,
-          content: message.createdAt
-            ? `[${formatMessageTimestamp(message.createdAt)}] ${message.content}`
-            : message.content,
-        }))
+        const uncoveredIndexes = storedMessages
+          .map((_message, index) => index)
+          .filter(index => !covered.has(getMessageKey(parsed.data.messages[index]!, index)))
+        let keptIndexes = uncoveredIndexes
+        let timedMessages = buildTimedMessages(keptIndexes)
         let estimatedModelTokens = estimateRequestTokens({
           systemPrompt,
           messages: timedMessages,
         })
-        if (estimatedModelTokens > env.CONTEXT_BUDGET_TOKENS && modelMessages.length > env.KEEP_RECENT_MESSAGES) {
-          modelMessages = modelMessages.slice(-env.KEEP_RECENT_MESSAGES)
-          timedMessages = modelMessages.map(message => ({
-            ...message,
-            content: message.createdAt
-              ? `[${formatMessageTimestamp(message.createdAt)}] ${message.content}`
-              : message.content,
-          }))
+        if (estimatedModelTokens > config.contextBudgetTokens && keptIndexes.length > config.keepRecentMessages) {
+          keptIndexes = keptIndexes.slice(-config.keepRecentMessages)
+          timedMessages = buildTimedMessages(keptIndexes)
           estimatedModelTokens = estimateRequestTokens({
             systemPrompt,
             messages: timedMessages,
           })
-          warning ??= `上下文超过预算，已只发送最近 ${env.KEEP_RECENT_MESSAGES} 条消息。`
+          warning ??= `上下文超过预算，已只发送最近 ${config.keepRecentMessages} 条消息。`
         }
+        const images = keptIndexes.includes(latestUserIndex) ? prepared.images : new Map<string, string>()
 
         if (warning && !warningEmitted) {
           await stream.writeSSE({
@@ -323,6 +425,7 @@ export function createChatRoute() {
         for await (const event of modelRuntime.stream({
           systemPrompt,
           messages: timedMessages,
+          images,
           model: parsed.data.model,
           temperature: parsed.data.temperature,
           signal: c.req.raw.signal,

@@ -149,6 +149,26 @@ select:focus-visible {
   }
 }
 
+/* On a phone the screen is the viewport, so the width is simply the width.
+ *
+ * The 9:16 cap above exists for a desktop window, where a wide window would
+ * stretch the phone screen into a letterbox. On a real phone that cap is a
+ * trap: Android does not overlay the software keyboard, it shrinks the layout
+ * viewport, so `100dvh` halves and a width derived from it collapses the whole
+ * stage into a narrow pillar the moment the user starts typing.
+ *
+ * The test is "touch screen and phone-width", which stays true while the
+ * keyboard is open (the viewport gets shorter, not wider) — unlike an aspect
+ * ratio test, which would switch itself off exactly when it is needed.
+ * Width follows the viewport; only the height gives way to the keyboard, which
+ * keeps the composer above the keys. A desktop browser never matches and keeps
+ * the floating card. */
+@media (pointer: coarse) and (max-width: 560px) {
+  :root {
+    --screen-w: 100vw;
+  }
+}
+
 /* Stage */
 
 .stage {
@@ -215,7 +235,9 @@ select:focus-visible {
 .stage-identity h1 {
   margin: 0;
   font-family: var(--serif);
-  font-size: clamp(25px, 8.6cqw, 52px);
+  /* A name, not a headline: she is the subject of this screen. 8.6cqw made it
+   * 33px on a 390px phone, which pulled the eye off her face. */
+  font-size: clamp(20px, 5.6cqw, 34px);
   font-weight: 500;
   letter-spacing: 0.09em;
   line-height: 1.06;
@@ -228,7 +250,10 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 0.28em;
-  padding: 0;
+  /* Padding and an equal negative margin: the glyphs stay where they were,
+   * the tap target grows to a thumb. */
+  padding: 12px 6px 12px 0;
+  margin: -12px 0;
   border: none;
   background: none;
   color: inherit;
@@ -302,8 +327,9 @@ select:focus-visible {
   right: calc(clamp(12px, 4.4cqw, 44px) + var(--safe-right));
   display: grid;
   place-items: center;
-  width: clamp(34px, 9cqw, 38px);
-  height: clamp(34px, 9cqw, 38px);
+  /* 44px is the smallest a thumb reliably lands on. */
+  width: clamp(44px, 11cqw, 48px);
+  height: clamp(44px, 11cqw, 48px);
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 50%;
@@ -560,12 +586,21 @@ select:focus-visible {
   display: block;
   width: 2px;
   height: 4px;
-  background: var(--faint);
+  background: transparent;
+  transition: background 220ms ease;
 }
 
 .presence-wave i:nth-child(2) { height: 8px; }
 .presence-wave i:nth-child(3) { height: 11px; }
 .presence-wave i:nth-child(4) { height: 6px; }
+
+.presence.is-active {
+  color: var(--muted);
+}
+
+.presence.is-active .presence-wave i {
+  background: var(--muted);
+}
 
 .presence.is-speaking {
   color: var(--accent);
@@ -622,9 +657,10 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   width: min(760px, 100%);
-  /* On a 9:16 screen the composer alone takes ~14%, so the log can own most of
-   * what is left without ever reaching her face. */
-  max-height: min(64cqh, 680px);
+  /* Capped so the newest bubble starts below her chin. At 64% the top of the
+   * log reached her mouth on a 360×640 phone: the text is legible over her
+   * jacket, but over her face it is not. */
+  max-height: min(52cqh, 680px);
   min-height: 0;
   pointer-events: auto;
   animation: dock-in 1000ms 180ms var(--ease-out) backwards;
@@ -689,8 +725,8 @@ select:focus-visible {
 .icon-button {
   display: grid;
   place-items: center;
-  width: clamp(34px, 9cqw, 38px);
-  height: clamp(34px, 9cqw, 38px);
+  width: clamp(44px, 11cqw, 48px);
+  height: clamp(44px, 11cqw, 48px);
   padding: 0;
   border: 1px solid transparent;
   border-radius: 50%;
@@ -754,13 +790,35 @@ select:focus-visible {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Scroll anchoring fights the app: when a bubble above the viewport reflows
+   * (entrance animation, image decode, a line wrap), the browser shifts the log
+   * to keep an old anchor point, which reads as history jumping. The component
+   * decides where the log sits. */
+  overflow-anchor: none;
   /* Like a phone chat: history goes back indefinitely, newest at the bottom. */
   padding: 14px 4px 8px;
-  scroll-behavior: smooth;
   scrollbar-width: thin;
   scrollbar-color: rgba(178, 201, 226, 0.18) transparent;
   /* A partly visible bubble at the top fades out instead of being sliced. */
   mask-image: linear-gradient(180deg, transparent, #000 52px);
+}
+
+.load-earlier {
+  display: block;
+  margin: 2px auto 12px;
+  padding: 5px 14px;
+  border: 1px solid rgba(178, 201, 226, 0.2);
+  border-radius: 999px;
+  background: rgba(10, 19, 31, 0.55);
+  color: var(--faint);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.load-earlier:hover {
+  border-color: rgba(197, 169, 125, 0.4);
+  color: var(--text);
 }
 
 .message {
@@ -819,12 +877,38 @@ select:focus-visible {
 }
 
 .message-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
   margin-top: 4px;
   padding-right: 6px;
   color: var(--faint);
   font-size: 9px;
   text-align: right;
   text-shadow: 0 1px 8px rgba(3, 8, 14, 0.8);
+}
+
+.retry-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px 2px;
+  border: 1px solid rgba(178, 201, 226, 0.24);
+  border-radius: 999px;
+  background: rgba(8, 15, 26, 0.5);
+  color: var(--muted);
+  font: inherit;
+  font-size: 9px;
+  line-height: 1.4;
+  cursor: pointer;
+  text-shadow: none;
+  transition: color 160ms ease, border-color 160ms ease;
+}
+
+.retry-button:hover {
+  border-color: rgba(197, 169, 125, 0.45);
+  color: var(--text);
 }
 
 .message-status.is-failed {
@@ -945,14 +1029,17 @@ select:focus-visible {
   padding: 6px 2px 0;
 }
 
-/* Her listening state, directly above the input: the wave animation is tied to
- * speech, and the label covers the other two states. */
+/* Her state, directly above the input: the wave animation is tied to speech,
+ * and the label covers the other two states. The row keeps its height while
+ * idle — collapsing it would move the whole log at the start of every reply. */
 .composer-wrap .presence {
+  height: 20px;
   padding: 0 4px 6px;
   color: var(--faint);
   font-size: clamp(9px, 2.5cqw, 10px);
   letter-spacing: 0.06em;
   text-shadow: 0 1px 8px rgba(3, 8, 14, 0.8);
+  transition: color 220ms ease;
 }
 
 /* Floating "jump to latest" chip, shown only while scrolled up in history.
@@ -1037,6 +1124,181 @@ select:focus-visible {
   justify-content: space-between;
 }
 
+/* The file picker is a real input (it carries the OS dialog) but the paperclip
+ * button is what the user sees and clicks. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.attachment-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: -2px 0 6px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(225, 155, 155, 0.12);
+  color: #e5b0b0;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.attachment-error button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* Files chosen but not sent yet. Scrolls sideways on a phone rather than
+ * growing the composer upward. */
+.attachment-pending {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 7px;
+  padding-bottom: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.attachment-pending::-webkit-scrollbar {
+  display: none;
+}
+
+.attachment-chip {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 7px;
+  max-width: 210px;
+  padding: 5px 6px 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  background: rgba(10, 19, 31, 0.55);
+  color: var(--muted);
+}
+
+.attachment-chip.is-error {
+  border-color: rgba(225, 155, 155, 0.38);
+}
+
+.attachment-chip > img {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.attachment-chip-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.attachment-chip-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip-body small {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.attachment-chip.is-error .attachment-chip-body small {
+  color: #e5b0b0;
+}
+
+.attachment-chip > button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.attachment-chip > button:hover {
+  color: var(--text);
+}
+
+/* Sent attachments: images first as thumbnails, other files as a small row. */
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: min(84%, 560px);
+  margin-bottom: 6px;
+}
+
+.message.user .message-attachments {
+  justify-content: flex-end;
+}
+
+.message-image img {
+  display: block;
+  max-width: min(220px, 60cqw);
+  max-height: 220px;
+  border: 1px solid rgba(178, 201, 226, 0.22);
+  border-radius: 13px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.22);
+  object-fit: cover;
+}
+
+.message-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(84%, 320px);
+  padding: 7px 11px;
+  border: 1px solid rgba(178, 201, 226, 0.2);
+  border-radius: 11px;
+  background: rgba(8, 15, 26, 0.5);
+  color: var(--muted);
+  font-size: 11px;
+  text-decoration: none;
+  backdrop-filter: blur(10px);
+}
+
+.message-file:hover {
+  border-color: rgba(197, 169, 125, 0.45);
+  color: var(--text);
+}
+
+.message-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-file small {
+  flex: none;
+  color: var(--faint);
+  font-size: 9px;
+}
+
 .composer-tools {
   display: flex;
   gap: 2px;
@@ -1045,8 +1307,9 @@ select:focus-visible {
 .tool-button {
   display: grid;
   place-items: center;
-  width: clamp(30px, 8.4cqw, 34px);
-  height: clamp(30px, 8.4cqw, 34px);
+  /* Thumb-sized. The old 30–34px buttons were easy to miss on a phone. */
+  width: clamp(44px, 11cqw, 48px);
+  height: clamp(44px, 11cqw, 48px);
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -1064,16 +1327,11 @@ select:focus-visible {
   color: var(--accent);
 }
 
-.tool-button.is-reserved {
-  opacity: 0.32;
-  cursor: not-allowed;
-}
-
 .send-button {
   display: grid;
   place-items: center;
-  width: clamp(36px, 9.6cqw, 42px);
-  height: clamp(36px, 9.6cqw, 42px);
+  width: clamp(46px, 11.6cqw, 50px);
+  height: clamp(46px, 11.6cqw, 50px);
   padding: 0;
   border: 1px solid var(--accent);
   border-radius: 50%;
@@ -1441,6 +1699,97 @@ select:focus-visible {
   color: var(--faint);
   font-size: 11px;
   line-height: 1.8;
+}
+
+/* Two side-by-side actions in a settings panel: 测试连接 + 保存. Wraps instead
+ * of overflowing on a narrow phone. */
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings-actions .outline-button {
+  flex: 1 1 140px;
+}
+
+.settings-hint {
+  margin-top: -10px;
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+
+/* Backup import in 设置 → 数据. The confirmation sits between the file input
+ * and the button, so nothing is dropped until the user has seen the counts. */
+.backup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.backup-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.backup-card-head strong {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.backup-card-head small {
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.backup-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.backup-counts div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.backup-counts strong {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.backup-counts span {
+  color: var(--faint);
+  font-size: 9.5px;
+}
+
+.backup-file {
+  padding: 9px 11px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.backup-file input {
+  display: none;
 }
 
 .settings-note code,
@@ -2070,7 +2419,7 @@ select:focus-visible {
   }
 
   .chat-dock {
-    max-height: min(66cqh, 680px);
+    max-height: min(52cqh, 680px);
   }
 
   .message-text {
@@ -2106,10 +2455,11 @@ select:focus-visible {
 
 }
 
-/* Tall screens (most phones): let the log breathe a little more. */
+/* Tall screens (most phones): the cap is the same, so the log never climbs
+ * over her face just because there is room. */
 @container screen (min-height: 740px) {
   .chat-dock {
-    max-height: min(62cqh, 760px);
+    max-height: min(52cqh, 760px);
   }
 }
 

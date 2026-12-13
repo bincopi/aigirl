@@ -4,11 +4,15 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { createApp } from './app'
+import { AttachmentStore } from './attachments/store'
 import { loadLocalCharacters } from './character/local'
 import { loadLocalLifePresets } from './character/local-presets'
+import { createOpenAICompatibleClient } from './chat/client'
+import { createProxyFetch } from './chat/proxy'
 import { openDatabase } from './db/database'
 import { env } from './env'
 import { CharacterHub } from './runtime'
+import { desktopSpeechProviders } from './speech/desktop'
 
 const database = openDatabase(fileURLToPath(new URL('../../../data/memory.db', import.meta.url)))
 
@@ -27,10 +31,25 @@ const [localCharacters, localPresets] = await Promise.all([
   loadLocalLifePresets(),
 ])
 
+/*
+ * The HTTP proxy is a desktop-only convenience: the phone has no undici
+ * dispatcher, so `chat/proxy.ts` is imported here and nowhere else, and the
+ * browser bundle never sees it.
+ */
+const proxyUrl = env.proxyUrl?.trim()
+const client = createOpenAICompatibleClient({
+  apiKey: env.openaiApiKey,
+  baseURL: env.openaiBaseUrl,
+  ...(proxyUrl ? { fetchImpl: createProxyFetch(proxyUrl) } : {}),
+})
+
 const hub = new CharacterHub({
   database,
+  config: env,
+  attachmentStore: new AttachmentStore(fileURLToPath(new URL('../../../data/attachments', import.meta.url))),
+  ...(client ? { client } : {}),
+  speechProviders: desktopSpeechProviders(env),
   legacyJsonPath: fileURLToPath(new URL('../../../data/memory.json', import.meta.url)),
-  characterId: env.CHARACTER_ID,
   localCharacters,
   localPresets,
 })
@@ -46,7 +65,7 @@ const app = createApp({ hub })
  * In development Vite runs on 5173 and proxies to this server, so this branch
  * only matters once `npm run build` has produced a dist.
  */
-const webDist = env.WEB_DIST_DIR
+const webDist = env.webDistDir
   ?? fileURLToPath(new URL('../../web/dist', import.meta.url))
 if (existsSync(webDist)) {
   app.use('/live2d/*', serveStatic({ root: webDist }))
@@ -70,11 +89,11 @@ else {
 
 serve({
   fetch: app.fetch,
-  port: env.PORT,
-  hostname: env.HOST,
+  port: env.port,
+  hostname: env.host,
 }, (info) => {
-  console.log(`Aigirl server listening on http://${env.HOST === '127.0.0.1' ? 'localhost' : env.HOST}:${info.port}`)
-  console.log(env.OPENAI_API_KEY ? `Model: ${env.OPENAI_MODEL}` : 'Model: not configured (set OPENAI_API_KEY in .env)')
+  console.log(`Aigirl server listening on http://${env.host === '127.0.0.1' ? 'localhost' : env.host}:${info.port}`)
+  console.log(env.openaiApiKey ? `Model: ${env.openaiModel}` : 'Model: not configured (set OPENAI_API_KEY in .env)')
   console.log('Memory store: data/memory.db')
   const defaultRuntime = hub.resolve(hub.defaultCharacter.id)
   const speechInfo = defaultRuntime.speech.active

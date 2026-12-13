@@ -1,0 +1,25 @@
+import type { ChatAttachment } from '@aigirl/shared'
+
+export interface SavedAttachment {
+  attachment: ChatAttachment
+  bytes: Uint8Array
+}
+
+/**
+ * What the routes need from an attachment store.
+ *
+ * Split from the Node implementation (`store.ts`) so the hub, the chat route
+ * and the phone's Worker entry can depend on the shape without importing
+ * `node:fs`. The phone supplies an OPFS-backed implementation; the desktop
+ * supplies the filesystem one. Both use the same rules from `core.ts`.
+ */
+export interface AttachmentStoreLike {
+  save(characterId: string, input: {
+    name: string
+    mimeType: string
+    bytes: Uint8Array
+  }): Promise<ChatAttachment>
+  load(characterId: string, id: string): Promise<SavedAttachment | undefined>
+  /** Text of a text-like attachment, capped; undefined for images and binaries. */
+  loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined>
+}

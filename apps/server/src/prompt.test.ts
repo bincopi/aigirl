@@ -143,6 +143,31 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('是我问多余了')
   })
 
+  it('bans explaining itself and closing on a declaration', () => {
+    const prompt = buildSystemPrompt({ character: MAI_CHARACTER, memories: [] })
+
+    expect(prompt).toContain('不要像在解释自己')
+    expect(prompt).toContain('不要引用对方刚说的话')
+    expect(prompt).toContain('格言式的宣言')
+    expect(prompt).toContain('不用破折号')
+  })
+
+  it('keeps the internal check invisible', () => {
+    const prompt = buildSystemPrompt({ character: MAI_CHARACTER, memories: [] })
+
+    expect(prompt).toContain('不要写出来')
+    expect(prompt).toContain('不是列清单')
+  })
+
+  it('caps the reply length and bans narrating or grading the question', () => {
+    const prompt = buildSystemPrompt({ character: MAI_CHARACTER, memories: [] })
+
+    expect(prompt).toContain('日常一轮只发一句')
+    expect(prompt).toContain('多半是在讲道理')
+    expect(prompt).toContain('不写动作旁白')
+    expect(prompt).toContain('不评论他这句话本身')
+  })
+
   it('keeps the character in-world and bans assistant closings', () => {
     const prompt = buildSystemPrompt({
       character: MAI_CHARACTER,

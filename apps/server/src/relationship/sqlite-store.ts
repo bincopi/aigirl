@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDatabase } from '../db/types'
 
 import type { RelationshipSnapshot, RelationshipStage } from '@aigirl/shared'
 import { clampAffinity, relationshipStageForAffinity, relationshipStageLabel } from '@aigirl/shared'
@@ -78,7 +78,7 @@ export class SqliteRelationshipStore {
   private readonly initialAffinity: number
   private readonly options: RelationshipStoreOptions
 
-  constructor(private readonly db: DatabaseSync, options: RelationshipStoreOptions = {}) {
+  constructor(private readonly db: SqlDatabase, options: RelationshipStoreOptions = {}) {
     this.options = options
     this.initialAffinity = options.initialAffinity ?? DEFAULT_AFFINITY
   }

@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 
 import { fetchTtsVoices } from './speech-api'
 
-import type { SpeechVoice } from '@aigirl/shared'
+import type { SpeechProviderId, SpeechVoice } from '@aigirl/shared'
 
 export interface ServerVoiceState {
   voices: SpeechVoice[]
   defaultVoice: string | null
-  provider: 'edge' | 'azure' | null
+  /** Open string: a phone build may add a provider the client does not know. */
+  provider: SpeechProviderId | null
   loading: boolean
   /**
    * Set when the server has no speech configured (or cannot be reached). The

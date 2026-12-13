@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Aigirl</string>
+    <string name="title_activity_main">Aigirl</string>
+    <string name="package_name">local.aigirl.app</string>
+    <string name="custom_url_scheme">local.aigirl.app</string>
+</resources>

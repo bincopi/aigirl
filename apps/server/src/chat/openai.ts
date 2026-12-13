@@ -23,9 +23,44 @@ interface OpenAIRuntimeOptions {
 interface StreamInput {
   systemPrompt: string
   messages: ChatHistoryMessage[]
+  /** Prepared image data URLs, keyed by attachment id. */
+  images?: ReadonlyMap<string, string> | undefined
   model?: string | undefined
   temperature?: number | undefined
   signal: AbortSignal
+}
+
+/**
+ * One history message as the provider sees it.
+ *
+ * A text attachment is inlined into the message text by the chat route, so this
+ * only has to merge images into the multimodal content array. Anything the
+ * model cannot look at still gets named in the text (`[附件：报表.xlsx]`) rather
+ * than vanishing without a trace.
+ */
+function toModelMessage(
+  message: ChatHistoryMessage,
+  images: ReadonlyMap<string, string> | undefined,
+): ChatCompletionMessageParam {
+  const imageUrls = message.role === 'user'
+    ? (message.attachments ?? [])
+        .map(attachment => images?.get(attachment.id))
+        .filter((url): url is string => Boolean(url))
+    : []
+
+  if (imageUrls.length === 0)
+    return { role: message.role, content: message.content } satisfies ChatCompletionMessageParam
+
+  return {
+    role: 'user',
+    content: [
+      ...(message.content ? [{ type: 'text' as const, text: message.content }] : []),
+      ...imageUrls.map(url => ({
+        type: 'image_url' as const,
+        image_url: { url },
+      })),
+    ],
+  } satisfies ChatCompletionMessageParam
 }
 
 interface PendingToolCall {
@@ -85,7 +120,7 @@ export class OpenAICompatibleRuntime {
       yield {
         type: 'error',
         code: 'NOT_CONFIGURED',
-        message: '还没有配置模型 API Key。请在项目根目录的 .env 中设置 OPENAI_API_KEY。',
+        message: '还没有配置模型 API Key。桌面端设置 .env 里的 OPENAI_API_KEY；App 里在 设置 → 模型 填写。',
       }
       return
     }
@@ -100,10 +135,7 @@ export class OpenAICompatibleRuntime {
       : undefined
     const messages: ChatCompletionMessageParam[] = [
       { role: 'system', content: input.systemPrompt },
-      ...input.messages.map(message => ({
-        role: message.role,
-        content: message.content,
-      }) satisfies ChatCompletionMessageParam),
+      ...input.messages.map(message => toModelMessage(message, input.images)),
     ]
 
     let toolsAvailable = !!tools?.length
@@ -163,6 +195,19 @@ export class OpenAICompatibleRuntime {
           return
 
         const status = errorStatus(error)
+        // Some endpoints reject a multimodal user turn outright (the model has
+        // no vision, or only accepts text). Retrying the same turn without the
+        // images would make the UI show a misleading error, so the reply is a
+        // plain sentence instead: the prompt already tells her to admit what
+        // she cannot see.
+        if (input.images?.size && (status === 400 || status === 404)) {
+          yield {
+            type: 'text',
+            text: '你说的文件我这边打不开，能直接说给我听吗？',
+          }
+          yield { type: 'done' }
+          return
+        }
         if (toolsAvailable && (status === 400 || status === 404)) {
           toolsAvailable = false
           continue

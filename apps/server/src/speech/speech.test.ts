@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { EdgeSpeechSynthesizer, SpeechInputError } from './edge'
+import { EdgeSpeechSynthesizer } from './edge'
 import { SpeechService } from './service'
+import { SpeechInputError } from './types'
+import { AzureSpeechSynthesizer } from './azure'
 
 describe('edge speech', () => {
   const synthesizer = new EdgeSpeechSynthesizer()
@@ -30,12 +32,17 @@ describe('edge speech', () => {
 })
 
 describe('speech service provider selection', () => {
+  const edgeOnly = () => [new EdgeSpeechSynthesizer()]
+  const withAzure = (key = 'test-key', region = 'eastasia') => [
+    new AzureSpeechSynthesizer({ key, region }),
+    new EdgeSpeechSynthesizer(),
+  ]
+
   it('uses Edge when Azure is not configured', () => {
     const service = new SpeechService({
       provider: 'auto',
       defaultVoice: 'zh-CN-XiaoxiaoNeural',
-      azureKey: undefined,
-      azureRegion: undefined,
+      providers: [new AzureSpeechSynthesizer({ key: undefined, region: undefined }), ...edgeOnly()],
     })
     expect(service.active.id).toBe('edge')
     expect(service.serverTts).toBe(true)
@@ -45,8 +52,7 @@ describe('speech service provider selection', () => {
     const service = new SpeechService({
       provider: 'auto',
       defaultVoice: 'zh-CN-XiaoyanNeural',
-      azureKey: 'test-key',
-      azureRegion: 'eastasia',
+      providers: withAzure(),
     })
     expect(service.active.id).toBe('azure')
     expect(service.defaultVoice).toBe('zh-CN-XiaoyanNeural')
@@ -56,8 +62,7 @@ describe('speech service provider selection', () => {
     const service = new SpeechService({
       provider: 'edge',
       defaultVoice: 'zh-CN-XiaoxiaoNeural',
-      azureKey: 'test-key',
-      azureRegion: 'eastasia',
+      providers: withAzure(),
     })
     expect(service.active.id).toBe('edge')
   })
@@ -65,15 +70,15 @@ describe('speech service provider selection', () => {
 
 describe('voice catalogue for the picker', () => {
   it('lists each voice id once when Azure and Edge overlap', async () => {
+    // Turn Azure's list into a stub with one id shared with Edge.
+    const shared = { id: 'zh-CN-XiaoxiaoNeural', label: 'X', locale: 'zh-CN', gender: 'female' as const, styles: [], provider: 'azure' as const }
+    const azure = new AzureSpeechSynthesizer({ key: 'test-key', region: 'eastasia' })
+    azure.voices = async () => [shared]
     const service = new SpeechService({
       provider: 'auto',
       defaultVoice: 'zh-CN-XiaoxiaoNeural',
-      azureKey: 'test-key',
-      azureRegion: 'eastasia',
+      providers: [azure, new EdgeSpeechSynthesizer()],
     })
-    // Turn Azure's list into a stub with one id shared with Edge.
-    const shared = { id: 'zh-CN-XiaoxiaoNeural', label: 'X', locale: 'zh-CN', gender: 'female' as const, styles: [], provider: 'azure' as const }
-    ;(service as unknown as { azure: { voices: () => Promise<unknown[]> } }).azure.voices = async () => [shared]
 
     const voices = await service.voices()
     expect(voices.filter(voice => voice.id === 'zh-CN-XiaoxiaoNeural')).toHaveLength(1)

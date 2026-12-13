@@ -1,11 +1,14 @@
 node_modules/
 dist/
+dist-phone/
 .env
 .env.local
 data/memory.json
 data/memory.db
 data/memory.db-wal
 data/memory.db-shm
+# Uploaded files sent in chat: user content, never part of the repo.
+data/attachments/
 *.log
 .DS_Store
 Thumbs.db

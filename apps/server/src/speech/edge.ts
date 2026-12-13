@@ -2,7 +2,7 @@ import { Readable } from 'node:stream'
 
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts'
 
-import { DEFAULT_SPEECH_VOICE, EDGE_VOICES } from './types'
+import { DEFAULT_SPEECH_VOICE, EDGE_VOICES, SpeechInputError } from './types'
 
 import type { SpeechSynthesizer, SpeechVoice, SynthesizeRequest } from './types'
 
@@ -219,15 +219,5 @@ export class EdgeSpeechSynthesizer implements SpeechSynthesizer {
       }
     }, IDLE_CLOSE_MS / 2)
     this.sweepTimer.unref?.()
-  }
-}
-
-export class SpeechInputError extends Error {
-  readonly code: string
-
-  constructor(message: string, code: string) {
-    super(message)
-    this.name = 'SpeechInputError'
-    this.code = code
   }
 }

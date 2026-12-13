@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { SpeechInputError } from '../speech/edge'
+import { SpeechInputError } from '../speech/types'
 
 import type { AppEnv } from '../runtime'
 

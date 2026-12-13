@@ -6,6 +6,8 @@ import type { CharacterCard, HealthResponse } from '@aigirl/shared'
 
 import { fetchCharacters, fetchHealth } from '../lib/api'
 import { setActiveCharacterId } from '../lib/active-character'
+import { isNativeShell } from '../lib/native'
+import { apiBase } from '../lib/server-base'
 import { syncChatCharacter, useChatStore } from './useChatStore'
 
 import type { CharacterSummary } from '@aigirl/shared'
@@ -39,6 +41,19 @@ export function characterFromHealth(health: HealthResponse): CharacterCard {
         }
       : {}),
   }
+}
+
+/**
+ * What to tell the user when `/health` could not be reached.
+ *
+ * Inside the APK with no address saved, every request goes to the WebView's own
+ * origin and comes back as a 404 or a network error. Left alone, the first
+ * screen would read "请求失败（404）" with no way forward.
+ */
+function describeLoadError(error: unknown): string {
+  if (isNativeShell() && !apiBase())
+    return '还没有填写服务器地址。打开 设置 → 模型 → 服务器地址，填上电脑的地址。'
+  return error instanceof Error ? error.message : '无法连接服务端。'
 }
 
 interface HealthState {
@@ -91,7 +106,7 @@ export const useHealthStore = create<HealthState>((set, get) => ({
     catch (error) {
       set({
         loading: false,
-        error: error instanceof Error ? error.message : '无法连接服务端。',
+        error: describeLoadError(error),
       })
     }
   },

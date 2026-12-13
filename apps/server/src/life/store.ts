@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDatabase } from '../db/types'
 
 import type {
   LifeClock,
@@ -206,7 +206,7 @@ function rowToThread(row: ThreadRow): LifeThread {
 
 export class LifeStore {
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: SqlDatabase,
     private readonly characterId: string,
   ) {}
 
@@ -506,13 +506,16 @@ export class LifeStore {
   markSharesOffered(eventIds: string[]): void {
     if (eventIds.length === 0)
       return
-    const statement = this.db.prepare(`
-      UPDATE life_share_queue
-      SET offer_count = offer_count + 1
-      WHERE character_id = ? AND event_id = ?
-    `)
-    for (const eventId of eventIds)
-      statement.run(this.characterId, eventId)
+    // Prepared per id rather than once for the loop: a statement is single-use
+    // under SqlDatabase, because the WebAssembly implementation finalizes the
+    // native handle on every call and has no garbage collector to do it later.
+    for (const eventId of eventIds) {
+      this.db.prepare(`
+        UPDATE life_share_queue
+        SET offer_count = offer_count + 1
+        WHERE character_id = ? AND event_id = ?
+      `).run(this.characterId, eventId)
+    }
   }
 
   pruneShareQueue(now: number, keepUntil: number): void {

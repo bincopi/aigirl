@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDatabase } from './db/types'
 
 import { CHARACTERS } from '@aigirl/shared'
 
@@ -6,7 +6,6 @@ import { createOpenAICompatibleClient } from './chat/client'
 import { OpenAICompatibleRuntime } from './chat/openai'
 import { OpenAIContextCompactor } from './context/compactor'
 import { SqliteConversationStore } from './conversation/sqlite-store'
-import { env } from './env'
 import { LifeEngine } from './life/engine'
 import { MemoryExtractor } from './memory/extractor'
 import { SqliteMemoryStore } from './memory/sqlite-store'
@@ -16,6 +15,9 @@ import { SpeechService } from './speech/service'
 import type { Context } from 'hono'
 
 import type { CharacterCard, CharacterSummary, LifePreset, LifeTemplateSet } from '@aigirl/shared'
+import type { AppConfig } from './config'
+import type { AttachmentStoreLike } from './attachments/types'
+import type { SpeechSynthesizer } from './speech/types'
 import type { ContextCompactorLike } from './context/compactor'
 
 /**
@@ -50,6 +52,17 @@ export interface CharacterRuntime {
 /** Per-request bundle the routes read. */
 export interface AppRuntime extends CharacterRuntime {
   conversationStore: SqliteConversationStore
+  attachmentStore: AttachmentStoreLike
+  /** The settings this runtime was built from; routes read them from here. */
+  config: AppConfig
+  /**
+   * The open database behind every store above.
+   *
+   * Only the backup route needs it: exporting and importing whole tables
+   * cannot be expressed through the per-character stores without pretending
+   * their scoping does not exist. Every other route keeps using the stores.
+   */
+  database: SqlDatabase
 }
 
 export interface AppEnv {
@@ -95,37 +108,54 @@ export function runtimeOf(c: Context<AppEnv>): AppRuntime {
  * migration.
  */
 export class CharacterHub implements CharacterHubLike {
-  private readonly database: DatabaseSync
+  private readonly database: SqlDatabase
+  private readonly config: AppConfig
   private readonly legacyJsonPath: string | undefined
   private readonly runtimes = new Map<string, CharacterRuntime>()
   /** Built-in cards plus any local, unpublished ones. */
   private readonly characters: readonly CharacterCard[]
   private readonly lifePresets: Partial<Record<LifePreset, LifeTemplateSet>>
   private readonly conversationStore: SqliteConversationStore
+  private readonly attachmentStore: AttachmentStoreLike
+  private readonly speechProviders: readonly SpeechSynthesizer[]
   private readonly client: ReturnType<typeof createOpenAICompatibleClient>
 
   /** Card served when a request does not name one (`CHARACTER_ID`). */
   readonly defaultCharacter: CharacterCard
 
   constructor(options: {
-    database: DatabaseSync
+    database: SqlDatabase
+    config: AppConfig
     legacyJsonPath?: string | undefined
-    characterId: string
     /** Extra cards this machine keeps outside the repository. */
     localCharacters?: readonly CharacterCard[]
     /** Template sets a local card names; see `character/local-presets`. */
     localPresets?: Partial<Record<LifePreset, LifeTemplateSet>>
+    /** Where uploaded files live. Required: the desktop uses a directory, the phone OPFS. */
+    attachmentStore: AttachmentStoreLike
+    /** A pre-built model client (the desktop adds a proxy to it). */
+    client?: ReturnType<typeof createOpenAICompatibleClient>
+    /**
+     * Speech providers in preference order.
+     *
+     * Required: the desktop supplies `desktopSpeechProviders` from its entry,
+     * the phone supplies its own. Leaving it unset means "browser voice only",
+     * so this module never imports a provider and stays Worker-safe.
+     */
+    speechProviders?: readonly SpeechSynthesizer[]
   }) {
     this.database = options.database
+    this.config = options.config
     this.legacyJsonPath = options.legacyJsonPath
     this.characters = [...CHARACTERS, ...(options.localCharacters ?? [])]
     this.lifePresets = options.localPresets ?? {}
-    this.defaultCharacter = this.find(options.characterId)
+    this.defaultCharacter = this.find(options.config.characterId)
     this.conversationStore = new SqliteConversationStore(options.database)
-    this.client = createOpenAICompatibleClient({
-      apiKey: env.OPENAI_API_KEY,
-      baseURL: env.OPENAI_BASE_URL,
-      ...(env.OPENAI_PROXY_URL?.trim() ? { proxyUrl: env.OPENAI_PROXY_URL.trim() } : {}),
+    this.attachmentStore = options.attachmentStore
+    this.speechProviders = options.speechProviders ?? []
+    this.client = options.client ?? createOpenAICompatibleClient({
+      apiKey: options.config.openaiApiKey,
+      baseURL: options.config.openaiBaseUrl,
     })
   }
 
@@ -144,7 +174,7 @@ export class CharacterHub implements CharacterHubLike {
       runtime = this.create(character)
       this.runtimes.set(character.id, runtime)
     }
-    return { ...runtime, conversationStore: this.conversationStore }
+    return { ...runtime, conversationStore: this.conversationStore, attachmentStore: this.attachmentStore, config: this.config, database: this.database }
   }
 
   /** Ids the picker may offer, in card order. */
@@ -173,6 +203,7 @@ export class CharacterHub implements CharacterHubLike {
   }
 
   private create(character: CharacterCard): CharacterRuntime {
+    const config = this.config
     const memoryStore = new SqliteMemoryStore(this.database, {
       ...(this.legacyJsonPath ? { legacyJsonPath: this.legacyJsonPath } : {}),
       characterId: character.id,
@@ -193,40 +224,39 @@ export class CharacterHub implements CharacterHubLike {
     )
     const memoryExtractor = new MemoryExtractor({
       ...(this.client ? { client: this.client } : {}),
-      model: env.MEMORY_EXTRACTION_MODEL || env.OPENAI_MODEL,
+      model: config.memoryExtractionModel || config.openaiModel,
       memoryStore,
-      enabled: env.MEMORY_EXTRACTION_ENABLED,
-      maxCandidates: env.MEMORY_EXTRACTION_MAX_CANDIDATES,
+      enabled: config.memoryExtractionEnabled,
+      maxCandidates: config.memoryExtractionMaxCandidates,
       relationshipStore,
       characterId: character.id,
     })
     const speech = new SpeechService({
-      provider: env.TTS_PROVIDER,
-      defaultVoice: env.TTS_VOICE || character.defaultVoice || '',
-      defaultStyle: env.TTS_STYLE,
-      azureKey: env.AZURE_SPEECH_KEY,
-      azureRegion: env.AZURE_SPEECH_REGION,
+      provider: config.ttsProvider,
+      defaultVoice: config.ttsVoice || character.defaultVoice || '',
+      defaultStyle: config.ttsStyle,
+      providers: this.speechProviders,
     })
     // Built per character so the memory tools and the summary/compaction
     // writes point at this character's rows, not whichever store the first
     // request happened to arrive with.
     const runtime = new OpenAICompatibleRuntime({
       ...(this.client ? { client: this.client } : {}),
-      defaultModel: env.OPENAI_MODEL,
+      defaultModel: config.openaiModel,
       memoryStore,
-      memoryToolsEnabled: env.ENABLE_MEMORY_TOOLS,
-      baseURL: env.OPENAI_BASE_URL,
+      memoryToolsEnabled: config.enableMemoryTools,
+      baseURL: config.openaiBaseUrl,
     })
     const compactor = new OpenAIContextCompactor({
       ...(this.client ? { client: this.client } : {}),
-      defaultModel: env.OPENAI_MODEL,
-      ...(env.SUMMARY_MODEL ? { summaryModel: env.SUMMARY_MODEL } : {}),
+      defaultModel: config.openaiModel,
+      ...(config.summaryModel ? { summaryModel: config.summaryModel } : {}),
       memoryStore,
-      autoCompact: env.AUTO_COMPACT,
-      budgetTokens: env.CONTEXT_BUDGET_TOKENS,
-      targetTokens: env.CONTEXT_TARGET_TOKENS,
-      keepRecentMessages: env.KEEP_RECENT_MESSAGES,
-      summaryMaxTokens: env.SUMMARY_MAX_TOKENS,
+      autoCompact: config.autoCompact,
+      budgetTokens: config.contextBudgetTokens,
+      targetTokens: config.contextTargetTokens,
+      keepRecentMessages: config.keepRecentMessages,
+      summaryMaxTokens: config.summaryMaxTokens,
     })
 
     return {

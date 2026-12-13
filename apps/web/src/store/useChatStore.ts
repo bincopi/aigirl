@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import type { CharacterCard, ChatMessage, ConversationContext, EmotionName } from '@aigirl/shared'
+import type { CharacterCard, ChatAttachment, ChatMessage, ConversationContext, EmotionName } from '@aigirl/shared'
 
 import {
   DEFAULT_CHARACTER_ID,
@@ -13,7 +13,7 @@ import {
 
 import { compactContext, streamChat } from '../lib/api'
 import { restoreActiveCharacterId, setActiveCharacterId } from '../lib/active-character'
-import { createLocalConversationStore, recoverConversationFromServer } from '../lib/conversation'
+import { createLocalConversationStore, INITIAL_RENDER_COUNT, recoverConversationFromServer } from '../lib/conversation'
 import { createLocalConversationContextStore } from '../lib/conversation-context'
 import { createConversationIdStore } from '../lib/conversation-id'
 import { speakReply, stopReplySpeech } from '../lib/speech'
@@ -21,12 +21,17 @@ import { useMemoryStore } from './useMemoryStore'
 import { useRelationshipStore } from './useRelationshipStore'
 import { useSettingsStore } from './useSettingsStore'
 
-function createMessage(role: ChatMessage['role'], content: string): ChatMessage {
+function createMessage(
+  role: ChatMessage['role'],
+  content: string,
+  attachments?: ChatAttachment[],
+): ChatMessage {
   return {
     id: crypto.randomUUID(),
     role,
     content,
     createdAt: Date.now(),
+    ...(attachments?.length ? { attachments } : {}),
   }
 }
 
@@ -83,6 +88,25 @@ function initialMessages(character: CharacterCard = session.character): ChatMess
 }
 
 /**
+ * The rest of a long transcript, kept out of the first paint.
+ *
+ * The list is the same array that would have been rendered; it is held here
+ * rather than in the store so the cap costs no extra storage pass and a
+ * character switch can drop it without touching React.
+ */
+let heldMessages: ChatMessage[] | undefined
+
+function holdEarlier(earlier: ChatMessage[]): void {
+  heldMessages = earlier.length > 0 ? earlier : undefined
+}
+
+function takeHeldMessages(): ChatMessage[] | undefined {
+  const earlier = heldMessages
+  heldMessages = undefined
+  return earlier
+}
+
+/**
  * Combine this tab's messages with anything newer written by another tab.
  *
  * localStorage is shared across tabs but nothing tells a tab that another one
@@ -116,10 +140,27 @@ interface ChatState {
   contextWarning: string | null
   /** The card this tab is talking to (from `/health`). */
   character: CharacterCard
+  /**
+   * The reload painted only the tail of a long transcript.
+   *
+   * The full history is still in storage; this flag just tells the panel to ask
+   * for the older messages so they can be prepended in one batch.
+   */
+  truncatedHistory: boolean
+  /** Prepend the messages that were left out of the first paint. */
+  revealEarlierMessages: () => Promise<void>
   /** Adopt a different character and reload her transcript. */
   useCharacter: (character: CharacterCard) => Promise<void>
   hydrate: () => Promise<void>
-  send: (content: string) => Promise<void>
+  send: (content: string, attachments?: ChatAttachment[]) => Promise<void>
+  /**
+   * Send a user message again when it never got a reply.
+   *
+   * Only the newest message qualifies: an older failure was already part of the
+   * history of the turn that followed it, and sending it again is exactly what
+   * makes her answer "你怎么发了好几遍".
+   */
+  retryFailed: (messageId: string) => Promise<void>
   stop: () => void
   stopSpeech: () => void
   clearError: () => void
@@ -134,133 +175,61 @@ let abortController: AbortController | null = null
 /** Guards against two callers hydrating the same character at once. */
 let hydrating = false
 
-export const useChatStore = create<ChatState>((set, get) => ({
-  messages: [],
-  conversationId: '',
-  hydrated: false,
-  streaming: false,
-  speaking: false,
-  emotion: DEFAULT_EMOTION,
-  toolStatus: null,
-  error: null,
-  context: null,
-  compacting: false,
-  contextWarning: null,
-  character: session.character,
+/**
+ * Set synchronously while a turn is being handed to the server.
+ *
+ * `streaming` only flips after the history merge awaits storage, so a double
+ * click or a fast retry could otherwise start two turns inside that window.
+ */
+let dispatchBusy = false
 
-  async useCharacter(character) {
-    // Comparing against the store, not the module session: after hydration
-    // starts the two are the same, but a second `/health` response must not
-    // abort the in-flight hydrate of the same character.
-    if (character.id === get().character.id) {
-      setActiveCharacterId(character.id)
-      return
-    }
-    abortController?.abort()
-    abortController = null
-    stopReplySpeech()
-    session = createSession(character)
-    // Every request from here on must be answered by the new character, not
-    // whichever one the previous transcript belonged to.
-    setActiveCharacterId(character.id)
-    set({
-      character,
-      messages: [],
-      conversationId: '',
-      hydrated: false,
-      streaming: false,
-      speaking: false,
-      emotion: DEFAULT_EMOTION,
-      toolStatus: null,
-      error: null,
-      context: null,
-      compacting: false,
-      contextWarning: null,
-    })
-    // A hydrate started for the previous character may still be in flight; wait
-    // for it to finish so this one is not silently dropped by the guard.
-    while (hydrating)
-      await new Promise(resolve => setTimeout(resolve, 10))
-    await get().hydrate()
-  },
-
-  async hydrate() {
-    // App hydrates after `/health`; a character switch may already have started
-    // the same load. One in-flight hydration is enough for both callers.
-    if (get().hydrated || hydrating)
-      return
-    hydrating = true
-    // The character can switch while this is awaiting (a second /health load);
-    // the writes below must land in the session the load started with, and a
-    // stale load must not overwrite the new character's empty state.
-    const current = session
-    try {
-      const [stored, loadedContext] = await Promise.all([
-        current.conversations.load(),
-        current.contexts.load(),
-      ])
-      let conversationId = current.ids.getOrCreate()
-      let messages = stored.length > 0 ? stored : initialMessages(current.character)
-
-      // Local storage is the primary store. When it has been cleared but the
-      // server still holds this conversation, restore it instead of silently
-      // starting over as if the two of you had never talked.
-      if (stored.length === 0) {
-        const recovered = await recoverConversationFromServer().catch(() => undefined)
-        if (recovered && recovered.messages.length > 0) {
-          messages = recovered.messages
-          conversationId = recovered.conversationId
-          current.ids.set(conversationId)
-        }
-      }
-      if (current !== session)
-        return
-
-      // Drop covered ids for messages that are no longer persisted, so a legacy
-      // oversized list cannot lock the chat into a permanent validation error.
-      const context = pruneContext(loadedContext, messages) ?? null
-      set({
-        messages,
-        conversationId,
-        hydrated: true,
-        emotion: messages.at(-1)?.emotion ?? DEFAULT_EMOTION,
-        context,
-      })
-      await current.conversations.save(messages)
-      if (context && context !== loadedContext)
-        await current.contexts.save(context)
-    }
-    finally {
-      hydrating = false
-    }
-  },
-
-  async send(content) {
-    const text = content.trim()
-    if (!text || get().streaming || get().compacting)
+export const useChatStore = create<ChatState>((set, get) => {
+  /**
+   * Send one user message and stream her reply, detached from the caller.
+   *
+   * The composer and the retry button hand the message over and keep rendering;
+   * the reply updates the store as it arrives. A retry passes the message that is
+   * already in the list so it is not appended twice and keeps its id — the
+   * server upserts by id, so sending it again cannot leave two copies in her
+   * history.
+   */
+  async function runSend(input: {
+    content: string
+    attachments?: ChatAttachment[] | undefined
+    resend?: ChatMessage | undefined
+  }): Promise<void> {
+    const text = input.content.trim()
+    const files = input.attachments?.length ? input.attachments : undefined
+    if ((!text && !files) || get().streaming || get().compacting)
       return
 
     // Another tab may have written since this tab last saved. Start from the
     // freshest copy so sending here does not silently drop what was said there.
     const mergedBase = await mergeNewerLocalMessages(get().messages)
+    // A different character may have been picked while storage was read.
+    if (get().streaming || get().compacting)
+      return
 
-    const userMessage: ChatMessage = {
-      ...createMessage('user', text),
-      replyStatus: 'pending',
-    }
+    const userMessage: ChatMessage = input.resend
+      ? { ...input.resend, replyStatus: 'pending' }
+      : { ...createMessage('user', text, files), replyStatus: 'pending' }
     const assistantMessage = createMessage('assistant', '')
-    const history = [...mergedBase, userMessage]
-      .filter(message => message.content.trim().length > 0)
+    // The retried message is already stored in the merged base; replacing it in
+    // place keeps its position and avoids a duplicate bubble.
+    const base = mergedBase.filter(message => message.id !== userMessage.id)
+    const history = [...base, userMessage]
+      .filter(message => message.content.trim().length > 0 || (message.attachments?.length ?? 0) > 0)
       .slice(-300)
       .map(message => ({
         id: message.id,
         role: message.role,
         content: message.content,
         createdAt: message.createdAt,
+        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       }))
 
     set({
-      messages: [...mergedBase, userMessage, assistantMessage],
+      messages: [...base, userMessage, assistantMessage],
       streaming: true,
       error: null,
       toolStatus: null,
@@ -411,6 +380,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         succeeded = await attempt()
     }
 
+    // A stop button, a character switch or another turn already took over; the
+    // new owner of `streaming` must not have its state cleared from here.
+    if (abortController !== controller)
+      return
     abortController = null
     set({ streaming: false, toolStatus: null })
 
@@ -455,104 +428,273 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })
       }
     }
-  },
+  }
 
-  stop() {
-    abortController?.abort()
-    abortController = null
-    stopReplySpeech()
-    set({ streaming: false, speaking: false, toolStatus: null })
-  },
+  return {
+    messages: [],
+    conversationId: '',
+    hydrated: false,
+    streaming: false,
+    speaking: false,
+    emotion: DEFAULT_EMOTION,
+    toolStatus: null,
+    error: null,
+    context: null,
+    compacting: false,
+    contextWarning: null,
+    character: session.character,
+    truncatedHistory: false,
 
-  stopSpeech() {
-    stopReplySpeech()
-    set({ speaking: false })
-  },
+    async useCharacter(character) {
+      // Comparing against the store, not the module session: after hydration
+      // starts the two are the same, but a second `/health` response must not
+      // abort the in-flight hydrate of the same character.
+      if (character.id === get().character.id) {
+        setActiveCharacterId(character.id)
+        return
+      }
+      abortController?.abort()
+      abortController = null
+      stopReplySpeech()
+      heldMessages = undefined
+      session = createSession(character)
+      // Every request from here on must be answered by the new character, not
+      // whichever one the previous transcript belonged to.
+      setActiveCharacterId(character.id)
+      set({
+        character,
+        messages: [],
+        conversationId: '',
+        hydrated: false,
+        streaming: false,
+        speaking: false,
+        emotion: DEFAULT_EMOTION,
+        toolStatus: null,
+        error: null,
+        context: null,
+        compacting: false,
+        contextWarning: null,
+        truncatedHistory: false,
+      })
+      // A hydrate started for the previous character may still be in flight; wait
+      // for it to finish so this one is not silently dropped by the guard.
+      while (hydrating)
+        await new Promise(resolve => setTimeout(resolve, 10))
+      await get().hydrate()
+    },
 
-  clearError() {
-    set({ error: null })
-  },
+    async hydrate() {
+      // App hydrates after `/health`; a character switch may already have started
+      // the same load. One in-flight hydration is enough for both callers.
+      if (get().hydrated || hydrating)
+        return
+      hydrating = true
+      // The character can switch while this is awaiting (a second /health load);
+      // the writes below must land in the session the load started with, and a
+      // stale load must not overwrite the new character's empty state.
+      const current = session
+      try {
+        const [stored, loadedContext] = await Promise.all([
+          current.conversations.load(),
+          current.contexts.load(),
+        ])
+        let conversationId = current.ids.getOrCreate()
+        let messages = stored.length > 0 ? stored : initialMessages(current.character)
 
-  async compactNow() {
-    if (get().streaming || get().compacting)
-      return
+        // Local storage is the primary store. When it has been cleared but the
+        // server still holds this conversation, restore it instead of silently
+        // starting over as if the two of you had never talked.
+        if (stored.length === 0) {
+          const recovered = await recoverConversationFromServer().catch(() => undefined)
+          if (recovered && recovered.messages.length > 0) {
+            messages = recovered.messages
+            conversationId = recovered.conversationId
+            current.ids.set(conversationId)
+          }
+        }
+        if (current !== session)
+          return
 
-    const messages = get().messages
-      .filter(message => message.content.trim().length > 0)
-      .map(message => ({
-        id: message.id,
-        role: message.role,
-        content: message.content,
-        createdAt: message.createdAt,
+        // Drop covered ids for messages that are no longer persisted, so a legacy
+        // oversized list cannot lock the chat into a permanent validation error.
+        const context = pruneContext(loadedContext, messages) ?? null
+        // Only a screenful is painted on the first commit; a 300-bubble log is
+        // laid out before the browser can scroll, which is what makes a reload
+        // start at the top and then jump. The rest is prepended on demand.
+        const visible = messages.length > INITIAL_RENDER_COUNT
+          ? messages.slice(-INITIAL_RENDER_COUNT)
+          : messages
+        holdEarlier(messages.slice(0, -INITIAL_RENDER_COUNT))
+        set({
+          messages: visible,
+          conversationId,
+          hydrated: true,
+          truncatedHistory: visible.length < messages.length,
+          emotion: messages.at(-1)?.emotion ?? DEFAULT_EMOTION,
+          context,
+        })
+        await current.conversations.save(messages)
+        if (context && context !== loadedContext)
+          await current.contexts.save(context)
+      }
+      finally {
+        hydrating = false
+      }
+    },
+
+    async revealEarlierMessages() {
+      if (!get().truncatedHistory || hydrating || get().streaming)
+        return
+      const earlier = takeHeldMessages()
+      if (!earlier)
+        return
+      const earlierIds = new Set(earlier.map(message => message.id))
+      // Anything said while the tail was on screen stays; only the older head is
+      // prepended, so revealing never drops a message sent in the meantime.
+      set(state => ({
+        messages: [...earlier, ...state.messages.filter(message => !earlierIds.has(message.id))],
+        truncatedHistory: false,
       }))
+    },
 
-    set({
-      compacting: true,
-      toolStatus: '正在整理较早的对话',
-      contextWarning: null,
-    })
+    async send(content, attachments) {
+      if (dispatchBusy || get().streaming || get().compacting)
+        return
+      dispatchBusy = true
+      try {
+        await runSend({ content, ...(attachments?.length ? { attachments } : {}) })
+      }
+      finally {
+        dispatchBusy = false
+      }
+    },
 
-    try {
-      const result = await compactContext({
+    async retryFailed(messageId) {
+      if (dispatchBusy || get().streaming || get().compacting)
+        return
+      const messages = get().messages
+      const index = messages.findIndex(message => message.id === messageId)
+      const message = messages[index]
+      if (!message || message.role !== 'user')
+        return
+      // Retrying anything but the newest turn would replay a message the model
+      // already answered, which is how she ends up saying "you sent that twice".
+      if (index !== messages.length - 1)
+        return
+      if (message.replyStatus !== 'failed' && message.replyStatus !== 'stopped')
+        return
+
+      dispatchBusy = true
+      try {
+        await runSend({
+          content: message.content,
+          ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          resend: message,
+        })
+      }
+      finally {
+        dispatchBusy = false
+      }
+    },
+
+    stop() {
+      abortController?.abort()
+      abortController = null
+      stopReplySpeech()
+      set({ streaming: false, speaking: false, toolStatus: null })
+    },
+
+    stopSpeech() {
+      stopReplySpeech()
+      set({ speaking: false })
+    },
+
+    clearError() {
+      set({ error: null })
+    },
+
+    async compactNow() {
+      if (get().streaming || get().compacting)
+        return
+
+      const messages = get().messages
+        .filter(message => message.content.trim().length > 0 || (message.attachments?.length ?? 0) > 0)
+        .map(message => ({
+          id: message.id,
+          role: message.role,
+          content: message.content,
+          createdAt: message.createdAt,
+          ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+        }))
+
+      set({
+        compacting: true,
+        toolStatus: '正在整理较早的对话',
+        contextWarning: null,
+      })
+
+      try {
+        const result = await compactContext({
+          messages,
+          context: get().context,
+          force: true,
+        })
+        set({
+          context: result.context,
+          compacting: false,
+          toolStatus: null,
+          contextWarning: result.warning ?? (result.compacted ? null : '当前没有可整理的较早对话。'),
+        })
+        await session.contexts.save(result.context)
+        if (result.factsSaved > 0)
+          await useMemoryStore.getState().load()
+      }
+      catch (error) {
+        set({
+          compacting: false,
+          toolStatus: null,
+          contextWarning: error instanceof Error ? error.message : '上下文整理失败。',
+        })
+      }
+    },
+
+    async clearContextSummary() {
+      set({
+        context: null,
+        contextWarning: null,
+      })
+      await session.contexts.clear()
+    },
+
+    clearContextWarning() {
+      set({ contextWarning: null })
+    },
+
+    async clear() {
+      abortController?.abort()
+      abortController = null
+      stopReplySpeech()
+      const messages = initialMessages(session.character)
+      const conversationId = session.ids.reset()
+      set({
         messages,
-        context: get().context,
-        force: true,
-      })
-      set({
-        context: result.context,
-        compacting: false,
+        conversationId,
+        streaming: false,
+        speaking: false,
+        emotion: DEFAULT_EMOTION,
         toolStatus: null,
-        contextWarning: result.warning ?? (result.compacted ? null : '当前没有可整理的较早对话。'),
-      })
-      await session.contexts.save(result.context)
-      if (result.factsSaved > 0)
-        await useMemoryStore.getState().load()
-    }
-    catch (error) {
-      set({
+        error: null,
+        context: null,
         compacting: false,
-        toolStatus: null,
-        contextWarning: error instanceof Error ? error.message : '上下文整理失败。',
+        contextWarning: null,
       })
-    }
-  },
+      await session.conversations.clear()
+      await session.contexts.clear()
+      await session.conversations.save(messages)
+    },
 
-  async clearContextSummary() {
-    set({
-      context: null,
-      contextWarning: null,
-    })
-    await session.contexts.clear()
-  },
-
-  clearContextWarning() {
-    set({ contextWarning: null })
-  },
-
-  async clear() {
-    abortController?.abort()
-    abortController = null
-    stopReplySpeech()
-    const messages = initialMessages(session.character)
-    const conversationId = session.ids.reset()
-    set({
-      messages,
-      conversationId,
-      streaming: false,
-      speaking: false,
-      emotion: DEFAULT_EMOTION,
-      toolStatus: null,
-      error: null,
-      context: null,
-      compacting: false,
-      contextWarning: null,
-    })
-    await session.conversations.clear()
-    await session.contexts.clear()
-    await session.conversations.save(messages)
-  },
-
-  setEmotion(emotion) {
-    set({ emotion })
-  },
-}))
+    setEmotion(emotion) {
+      set({ emotion })
+    },
+  }
+})

@@ -6,20 +6,20 @@
  * shipped — on iOS that is usually a robotic Chinese voice — and because the
  * character has a voice of her own now.
  *
- * Two providers, one interface:
+ * Providers share one interface and are injected, not constructed here:
  *
- * - `edge`  Microsoft Edge's read-aloud endpoint. No account, no key, which is
- *           why it is the default. Only the voices the Edge client itself
- *           offers are accepted; the wider Azure catalogue fails on this
- *           channel (the stream closes without `turn.end`).
- * - `azure` Azure AI Speech. Needs a subscription key, but unlocks the full
- *           neural catalogue (including 晓颜/晓悠) and voice styles.
+ * - `edge`  Microsoft Edge's read-aloud endpoint, wrapped by `edge.ts`.
+ * - `azure` Azure AI Speech, in `azure.ts`.
  *
  * Both return the same thing: an MP3 byte stream. Callers never branch on the
  * provider, so swapping voices later is a config change, not a rewrite.
+ *
+ * `SpeechService` only picks between the providers it was handed. That is what
+ * lets a phone build replace the whole set — Node-only Edge sockets have no
+ * business in a Web Worker — without any route knowing.
  */
 
-export type SpeechProviderId = 'edge' | 'azure'
+export type SpeechProviderId = 'edge' | 'azure' | (string & {})
 
 export interface SpeechVoice {
   id: string
@@ -49,6 +49,23 @@ export interface SpeechSynthesizer {
   readonly unavailableReason: string | undefined
   voices(): Promise<SpeechVoice[]>
   synthesize(request: SynthesizeRequest): Promise<ReadableStream<Uint8Array>>
+  /** Release sockets or timers the provider owns. Optional: a REST provider has none. */
+  close?(): void
+}
+
+/**
+ * A request the caller can fix (bad voice name, empty text) rather than a
+ * provider failure. Lives here, not in `edge.ts`, so the speech route does not
+ * drag Edge's Node dependencies in to catch it.
+ */
+export class SpeechInputError extends Error {
+  readonly code: string
+
+  constructor(message: string, code: string) {
+    super(message)
+    this.name = 'SpeechInputError'
+    this.code = code
+  }
 }
 
 /** Edge's own catalogue for Mandarin, mirroring what openai-edge-tts exposes. */

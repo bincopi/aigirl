@@ -1,5 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDatabase } from '../db/types'
 
 import type {
   MemoryEntry,
@@ -297,12 +296,12 @@ export class SqliteMemoryStore implements MemoryStore {
   private readyPromise: Promise<void> = Promise.resolve()
 
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: SqlDatabase,
     options: { legacyJsonPath?: string | undefined, characterId?: string | undefined } = {},
   ) {
     this.characterId = options.characterId ?? 'mai'
     if (options.legacyJsonPath)
-      this.readyPromise = Promise.resolve(this.migrateLegacyJson(options.legacyJsonPath))
+      this.readyPromise = this.migrateLegacyJson(options.legacyJsonPath)
   }
 
   /**
@@ -662,15 +661,17 @@ export class SqliteMemoryStore implements MemoryStore {
     return row !== undefined && row.character_id !== this.characterId
   }
 
-  private migrateLegacyJson(path: string) {
-    if (!existsSync(path))
-      return
-
+  private async migrateLegacyJson(path: string) {
     const migrated = this.db.prepare('SELECT value FROM meta WHERE key = ?').get('legacy_json_migrated') as { value?: string } | undefined
     if (migrated)
       return
 
     try {
+      // Read through a dynamically imported `node:fs` so this module stays
+      // importable in a Web Worker: the phone never calls this method (its
+      // only caller is the desktop entry), and a static import would put Node
+      // built-ins in the Worker bundle.
+      const { readFileSync } = await import('node:fs')
       const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
       const records = Array.isArray(parsed)
         ? parsed

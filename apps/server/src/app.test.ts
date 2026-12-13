@@ -3,14 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createApp } from './app'
+import { AttachmentStore } from './attachments/store'
 import { OpenAICompatibleRuntime } from './chat/openai'
+import { parseAppConfig } from './config'
 import { openDatabase } from './db/database'
 import { MemoryExtractor } from './memory/extractor'
 import { CharacterHub } from './runtime'
 import { SpeechService } from './speech/service'
+import { EdgeSpeechSynthesizer } from './speech/edge'
 
 import { findCharacter } from '@aigirl/shared'
 
@@ -56,14 +59,13 @@ function createTestExtractor(): MemoryExtractor {
 /**
  * Tests never reach the network, so speech is pointed at Edge with no Azure
  * credentials. Nothing in the suite synthesizes; the health endpoint only
- * reads the availability flag.
+ * reads the availability flag, and the TTS test only checks input rejection.
  */
 function createTestSpeech() {
   return new SpeechService({
     provider: 'edge',
     defaultVoice: 'zh-CN-XiaoxiaoNeural',
-    azureKey: undefined,
-    azureRegion: undefined,
+    providers: [new EdgeSpeechSynthesizer()],
   })
 }
 
@@ -90,13 +92,33 @@ const SECOND_CHARACTER: CharacterCard = {
   avatar: { kind: 'tachie', requiresTransparentImage: false },
 }
 
+/**
+ * The settings a test hub runs with.
+ *
+ * Parsed through the same schema the real entries use, so a test that relies
+ * on a default (context budget, memory tools on) exercises the same value the
+ * server would. No API key: every chat test installs its own scripted runtime.
+ */
+function testConfig(overrides: Record<string, string> = {}) {
+  return parseAppConfig(overrides)
+}
+
 function createTestHub(
   database: DatabaseSync,
   characterId = 'mai',
   overrides: Partial<AppRuntime> = {},
   localCharacters: readonly CharacterCard[] = [],
+  attachmentsDir?: string,
 ): CharacterHubLike {
-  const hub = new CharacterHub({ database, characterId, localCharacters })
+  const hub = new CharacterHub({
+    database,
+    config: testConfig({ characterId }),
+    attachmentStore: new AttachmentStore(attachmentsDir ?? join(tmpdir(), 'aigirl-unused-attachments')),
+    // The hub has no default providers — the desktop entry passes its own —
+    // so tests that exercise voice validation must supply Edge explicitly.
+    speechProviders: [new EdgeSpeechSynthesizer()],
+    localCharacters,
+  })
   return {
     defaultCharacter: hub.defaultCharacter,
     availableIds: hub.availableIds,
@@ -129,7 +151,28 @@ async function createTestApp(
   }
 }
 
+/**
+ * A fixed daytime instant, in her own time zone.
+ *
+ * The chat route answers with "she is asleep" instead of calling the model
+ * between 00:00 and 07:00 Shanghai time, and `life/time.ts` uses a hard-coded
+ * +08:00 offset rather than the system zone. So without this the suite's
+ * result depended on the hour it ran at: every test that asserts on a model
+ * reply failed after midnight, and the ones that only check what was stored
+ * passed without ever reaching the model.
+ *
+ * Only `Date` is faked. `setTimeout` stays real, so tests that wait on it
+ * (truncated replies, for instance) are unaffected.
+ */
+const DAYTIME = new Date('2026-11-28T14:00:00+08:00')
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(DAYTIME)
+})
+
 afterEach(async () => {
+  vi.useRealTimers()
   for (const database of databases.splice(0))
     database.close()
   await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
@@ -710,9 +753,171 @@ describe('context budget in a chat turn', () => {
     await response.text()
 
     // The base is only the system prompt plus framing; message tokens are the
-    // compactor's job.
+    // compactor's job. 300 messages at roughly 27 tokens each would be ~8k if
+    // they leaked in, so the ceiling is set well below that and just above the
+    // card's own prompt size.
     expect(seenPreview).toBeGreaterThanOrEqual(0)
     expect(seenBase).toBeGreaterThan(500)
-    expect(seenBase).toBeLessThan(4_000)
+    expect(seenBase).toBeLessThan(5_000)
+  })
+})
+
+describe('attachments', () => {
+  async function createAttachmentApp(streamText = '看到了。') {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-attachments-'))
+    temporaryDirectories.push(directory)
+    const database = openDatabase(join(directory, 'memory.db'))
+    databases.push(database)
+
+    let seenImages: ReadonlyMap<string, string> | undefined
+    let seenMessages: Array<{ role: string, content: unknown }> = []
+    const runtime = {
+      async *stream(input: { messages: Array<{ role: string, content: unknown }>, images?: ReadonlyMap<string, string> }) {
+        seenMessages = input.messages
+        seenImages = input.images
+        yield { type: 'text' as const, text: streamText }
+        yield { type: 'done' as const }
+      },
+    } as unknown as OpenAICompatibleRuntime
+
+    const hub = createTestHub(database, 'mai', { runtime, compactor: createTestCompactor() }, [], join(directory, 'attachments'))
+    const app = createApp({ hub })
+    return {
+      app,
+      hub,
+      database,
+      attachmentsDir: join(directory, 'attachments'),
+      seen: () => ({ images: seenImages, messages: seenMessages }),
+    }
+  }
+
+  function upload(app: ReturnType<typeof createApp>, name: string, type: string, bytes: string) {
+    const form = new FormData()
+    form.append('file', new File([bytes], name, { type }))
+    return app.request('/api/v1/attachments', { method: 'POST', body: form })
+  }
+
+  it('stores an upload under the requesting character and serves it back', async () => {
+    const { app } = await createAttachmentApp()
+
+    const uploaded = await upload(app, '照片.png', 'image/png', 'not-really-a-png')
+    expect(uploaded.status).toBe(200)
+    const body = await uploaded.json() as { attachment: { id: string, kind: string, name: string, mimeType: string } }
+    expect(body.attachment.kind).toBe('image')
+    expect(body.attachment.name).toBe('照片.png')
+    expect(body.attachment.mimeType).toBe('image/png')
+
+    const fetched = await app.request(`/api/v1/attachments/mai/${body.attachment.id}`)
+    expect(fetched.status).toBe(200)
+    expect(fetched.headers.get('content-type')).toContain('image/png')
+    expect(fetched.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(await fetched.text()).toBe('not-really-a-png')
+
+    // An SVG is not treated as an image: it can carry script.
+    const svg = await upload(app, 'x.svg', 'image/svg+xml', '<svg/>')
+    const svgBody = await svg.json() as { attachment: { kind: string, id: string } }
+    expect(svgBody.attachment.kind).toBe('file')
+
+    // Its own view must not run as a same-origin document.
+    const svgView = await app.request(`/api/v1/attachments/mai/${svgBody.attachment.id}`)
+    expect(svgView.headers.get('content-type')).toBe('application/octet-stream')
+    expect(svgView.headers.get('content-disposition')).toContain('attachment;')
+  })
+
+  it('rejects an empty upload and a missing file', async () => {
+    const { app } = await createAttachmentApp()
+
+    const empty = await upload(app, 'e.txt', 'text/plain', '')
+    expect(empty.status).toBe(400)
+    expect((await empty.json() as { error: { code: string } }).error.code).toBe('EMPTY_FILE')
+
+    const missing = await app.request('/api/v1/attachments', { method: 'POST', body: new FormData() })
+    expect(missing.status).toBe(400)
+    expect((await missing.json() as { error: { code: string } }).error.code).toBe('MISSING_FILE')
+  })
+
+  it('inlines a text file and sends an image with the newest user turn only', async () => {
+    const { app, seen } = await createAttachmentApp()
+
+    const textUpload = await (await upload(app, 'notes.md', 'text/markdown', '# 会议\n周五下午三点。')).json() as {
+      attachment: { id: string, kind: string, name: string, mimeType: string, size: number }
+    }
+    const imageUpload = await (await upload(app, 'cat.png', 'image/png', 'PNGDATA')).json() as {
+      attachment: { id: string, kind: string, name: string, mimeType: string, size: number }
+    }
+
+    const response = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'conv-attach',
+        assistantMessageId: 'assistant-attach',
+        messages: [{
+          id: 'u-attach',
+          role: 'user',
+          content: '看看这个',
+          createdAt: Date.now(),
+          attachments: [textUpload.attachment, imageUpload.attachment],
+        }],
+      }),
+    })
+    await response.text()
+
+    const lastMessage = seen().messages.at(-1)!
+    expect(String(lastMessage.content)).toContain('会议')
+    expect(String(lastMessage.content)).toContain('周五下午三点')
+    // The image is pixels, not a placeholder in the text.
+    expect(String(lastMessage.content)).not.toContain('cat.png')
+    expect(seen().images?.get(imageUpload.attachment.id)).toBe('data:image/png;base64,UE5HREFUQQ==')
+  })
+
+  it('accepts an image-only message and keeps its attachment in history', async () => {
+    const { app, hub } = await createAttachmentApp()
+    const imageUpload = await (await upload(app, 'cat.png', 'image/png', 'PNGDATA')).json() as {
+      attachment: { id: string, kind: string, name: string, mimeType: string, size: number }
+    }
+
+    const response = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'conv-image-only',
+        assistantMessageId: 'assistant-image-only',
+        messages: [{
+          id: 'u-image-only',
+          role: 'user',
+          content: '',
+          createdAt: 1,
+          attachments: [imageUpload.attachment],
+        }],
+      }),
+    })
+    expect(response.status).toBe(200)
+    await response.text()
+
+    const stored = hub.resolve('mai').conversationStore.listRecent('conv-image-only')
+    expect(stored[0]?.attachments?.[0]?.id).toBe(imageUpload.attachment.id)
+  })
+
+  it('rejects a message that is empty and has no attachment', async () => {
+    const { app } = await createAttachmentApp()
+    const response = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ id: 'u-empty', role: 'user', content: '   ', createdAt: 1 }],
+      }),
+    })
+    expect(response.status).toBe(400)
+    expect((await response.json() as { error: { code: string } }).error.code).toBe('EMPTY_MESSAGE')
+  })
+
+  it('serves no attachment for a character that owns none', async () => {
+    const { app } = await createAttachmentApp()
+    const uploaded = await (await upload(app, 'a.txt', 'text/plain', 'hi')).json() as {
+      attachment: { id: string }
+    }
+    const response = await app.request(`/api/v1/attachments/second/${uploaded.attachment.id}`)
+    expect(response.status).toBe(404)
   })
 })

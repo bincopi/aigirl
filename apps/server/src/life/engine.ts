@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDatabase } from '../db/types'
 
 import type {
   LifeBlockKind,
@@ -249,7 +249,7 @@ export class LifeEngine {
   private readonly store: LifeStore
 
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: SqlDatabase,
     private readonly characterId: string,
     private readonly seedVersion = 1,
     private readonly preset?: LifePreset | undefined,

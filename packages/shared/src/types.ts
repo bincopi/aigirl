@@ -1,5 +1,37 @@
 import type { EmotionName } from './emotions'
 
+export const CHAT_ATTACHMENT_KINDS = ['image', 'text', 'file'] as const
+
+export type ChatAttachmentKind = (typeof CHAT_ATTACHMENT_KINDS)[number]
+
+/**
+ * One file the user sent with a message.
+ *
+ * Only metadata travels in the chat payload; the bytes live on the server under
+ * `data/attachments/<character id>/<id>`. A data URL would bloat localStorage
+ * (about 5 MB total for the whole origin) and be re-sent with every request.
+ */
+export interface ChatAttachment {
+  id: string
+  kind: ChatAttachmentKind
+  name: string
+  mimeType: string
+  size: number
+}
+
+export function isChatAttachment(value: unknown): value is ChatAttachment {
+  if (!value || typeof value !== 'object')
+    return false
+  const attachment = value as Record<string, unknown>
+  return typeof attachment.id === 'string'
+    && attachment.id.length > 0
+    && CHAT_ATTACHMENT_KINDS.includes(attachment.kind as ChatAttachmentKind)
+    && typeof attachment.name === 'string'
+    && typeof attachment.mimeType === 'string'
+    && typeof attachment.size === 'number'
+    && Number.isFinite(attachment.size)
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -7,6 +39,8 @@ export interface ChatMessage {
   createdAt: number
   emotion?: EmotionName
   replyStatus?: 'pending' | 'answered' | 'failed' | 'stopped' | 'asleep' | undefined
+  /** Files sent with this message; see `ChatAttachment`. */
+  attachments?: ChatAttachment[] | undefined
 }
 
 export interface ChatHistoryMessage {
@@ -14,6 +48,7 @@ export interface ChatHistoryMessage {
   role: 'user' | 'assistant'
   content: string
   createdAt?: number | undefined
+  attachments?: ChatAttachment[] | undefined
 }
 
 export interface ChatRequest {
@@ -237,12 +272,19 @@ export interface PublicModelConfig {
 
 export interface SpeechRuntimeConfig {
   /** Provider the server will actually use this run. */
-  provider: 'edge' | 'azure'
+  provider: SpeechProviderId
   /** Voice used when a request does not name one. */
   defaultVoice: string
 }
 
-export type SpeechProviderId = 'edge' | 'azure'
+/**
+ * Which engine produced (or will produce) the audio.
+ *
+ * The two built-ins are the ones the server ships; the open string lets a
+ * phone build plug in a third-party HTTP provider without the client having to
+ * be rebuilt to know its name.
+ */
+export type SpeechProviderId = 'edge' | 'azure' | (string & {})
 
 export interface SpeechVoice {
   /** Provider-specific voice id, e.g. `zh-CN-XiaoxiaoNeural`. */

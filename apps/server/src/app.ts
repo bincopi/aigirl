@@ -2,6 +2,8 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 
+import { createAttachmentRoute } from './routes/attachments'
+import { createBackupRoute } from './routes/backup'
 import { createChatRoute } from './routes/chat'
 import { createCharacterListRoute } from './routes/characters'
 import { createCompactRoute } from './routes/compact'
@@ -36,8 +38,22 @@ export function createApp(input: {
     await next()
   })
 
+  /*
+   * The page's own origin in development, plus the ones the Android shell
+   * reports: Capacitor serves the bundled app from https://localhost (and
+   * http://localhost / capacitor://localhost on older shells), so a request
+   * from inside the APK arrives with an Origin the browser never sends.
+   */
+  const allowedOrigins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+  ]
+
   app.use('/api/*', cors({
-    origin: ['http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: allowedOrigins,
     allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', CHARACTER_HEADER],
   }))
@@ -51,6 +67,8 @@ export function createApp(input: {
   app.route('/api/v1/life', createLifeRoute())
   app.route('/api/v1', createSpeechRoute())
   app.route('/api/v1/chat', createChatRoute())
+  app.route('/api/v1/attachments', createAttachmentRoute())
+  app.route('/api/v1/backup', createBackupRoute(input.hub))
 
   app.notFound((c) => {
     return c.json({

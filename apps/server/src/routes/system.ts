@@ -1,7 +1,5 @@
 import { Hono } from 'hono'
 
-import { env } from '../env'
-
 import type { HealthResponse } from '@aigirl/shared'
 import type { AppEnv, CharacterHubLike } from '../runtime'
 
@@ -10,7 +8,7 @@ export function createSystemRoute(hub: CharacterHubLike) {
 
   route.get('/health', async (c) => {
     const runtime = c.get('runtime')
-    const { character, memoryStore, speech } = runtime
+    const { character, memoryStore, speech, config } = runtime
     const stats = await memoryStore.stats()
     const response: HealthResponse = {
       ok: true,
@@ -28,7 +26,7 @@ export function createSystemRoute(hub: CharacterHubLike) {
         ...(character.relationship?.note ? { stageNote: character.relationship.note } : {}),
       },
       capabilities: {
-        chat: Boolean(env.OPENAI_API_KEY),
+        chat: Boolean(config.openaiApiKey),
         browserTts: true,
         serverTts: speech.serverTts,
         realtimeVoice: false,
@@ -37,23 +35,23 @@ export function createSystemRoute(hub: CharacterHubLike) {
         // state; this flag stays false and must not be used to gate the stage.
         live2d: false,
         cloudSync: false,
-        memoryTools: env.ENABLE_MEMORY_TOOLS,
+        memoryTools: config.enableMemoryTools,
         contextCompaction: true,
         memoryCandidates: true,
-        memoryExtraction: env.MEMORY_EXTRACTION_ENABLED,
+        memoryExtraction: config.memoryExtractionEnabled,
         life: true,
       },
       context: {
-        autoCompact: env.AUTO_COMPACT,
-        budgetTokens: env.CONTEXT_BUDGET_TOKENS,
-        targetTokens: env.CONTEXT_TARGET_TOKENS,
-        keepRecentMessages: env.KEEP_RECENT_MESSAGES,
-        summaryModel: env.SUMMARY_MODEL || env.OPENAI_MODEL,
+        autoCompact: config.autoCompact,
+        budgetTokens: config.contextBudgetTokens,
+        targetTokens: config.contextTargetTokens,
+        keepRecentMessages: config.keepRecentMessages,
+        summaryModel: config.summaryModel || config.openaiModel,
       },
       model: {
-        configured: Boolean(env.OPENAI_API_KEY),
-        baseUrl: env.OPENAI_BASE_URL,
-        model: env.OPENAI_MODEL,
+        configured: Boolean(config.openaiApiKey),
+        baseUrl: config.openaiBaseUrl,
+        model: config.openaiModel,
       },
       speech: {
         provider: speech.active.id,

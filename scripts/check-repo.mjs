@@ -20,11 +20,13 @@ const SKIP_DIRS = new Set([
   'artifacts',
   'test-results',
   'playwright-report',
+  // `vite build --outDir dist-phone` leaves generated, minified bundles here.
+  'dist-phone',
 ])
 const CHECK_EXTENSIONS = ['.ts', '.tsx', '.mjs', '.css', '.md', '.html']
 // Third-party model assets and the original requirement notes are shipped
 // verbatim and must not be reformatted.
-const SKIP_PATHS = ['apps/web/public/live2d/', '开发者给的文件/']
+const SKIP_PATHS = ['apps/web/public/live2d/', '开发者给的文件/', 'apps/web/android/app/src/main/assets/']
 const MAX_LINE_LENGTH = 160
 
 /** @type {string[]} */

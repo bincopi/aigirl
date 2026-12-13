@@ -1,4 +1,4 @@
-import { SpeechInputError } from './edge'
+import { SpeechInputError } from './types'
 
 import type { SpeechSynthesizer, SpeechVoice, SynthesizeRequest } from './types'
 

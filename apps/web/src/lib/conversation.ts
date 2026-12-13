@@ -1,5 +1,5 @@
 import type { ChatMessage, ConversationStore } from '@aigirl/shared'
-import { normalizeAssistantText } from '@aigirl/shared'
+import { isChatAttachment, normalizeAssistantText } from '@aigirl/shared'
 
 /**
  * Per-character storage keys.
@@ -29,6 +29,17 @@ function keysFor(characterId: string): { messages: string, lastWrite: string } {
   return { messages: messageKey(characterId), lastWrite: lastWriteKey(characterId) }
 }
 
+/**
+ * How many bubbles a reload paints right away.
+ *
+ * Rendering the full 300-message transcript on the first commit makes the log
+ * thousands of pixels tall before the browser has laid out the first bubble, so
+ * the opening frame shows the very first message and only then snaps down to
+ * the newest one. A capped window paints one screenful, jumps to the bottom once,
+ * and the rest arrives after the initial paint without being visible.
+ */
+export const INITIAL_RENDER_COUNT = 40
+
 function isChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== 'object')
     return false
@@ -37,6 +48,21 @@ function isChatMessage(value: unknown): value is ChatMessage {
     && (message.role === 'user' || message.role === 'assistant')
     && typeof message.content === 'string'
     && typeof message.createdAt === 'number'
+}
+
+/**
+ * Drop malformed attachments from a stored message.
+ *
+ * The slot is a plain localStorage string anyone can edit; a bad row must not
+ * crash the bubble renderer.
+ */
+function sanitizeAttachments(message: ChatMessage): ChatMessage {
+  if (!Array.isArray(message.attachments))
+    return message
+  const attachments = message.attachments.filter(isChatAttachment)
+  if (attachments.length === (message.attachments as unknown[]).length)
+    return message
+  return attachments.length > 0 ? { ...message, attachments } : { ...message, attachments: undefined }
 }
 
 function readWrittenAt(key: string): number {
@@ -55,12 +81,12 @@ export function createLocalConversationStore(characterId: string): ConversationS
       try {
         const parsed = JSON.parse(raw) as unknown
         return Array.isArray(parsed)
-          ? parsed.filter(isChatMessage).map(message => (
+          ? parsed.filter(isChatMessage).map(message => sanitizeAttachments(
               message.role === 'assistant'
                 ? { ...message, content: normalizeAssistantText(message.content) }
                 : message.replyStatus === 'pending'
                   ? { ...message, replyStatus: 'failed' as const }
-                  : message
+                  : message,
             ))
           : []
       }
@@ -100,6 +126,30 @@ export function hasLocalConversation(characterId: string): boolean {
   return localStorage.getItem(keysFor(characterId).messages) !== null
 }
 
+/**
+ * Drop every character's local transcript, summary and conversation id.
+ *
+ * Used after importing a backup: the import replaced the database, but the
+ * browser still holds its own copy and `hydrate()` prefers it, so the new
+ * history would be invisible until the user cleared their chat by hand.
+ * Removing the cache makes the next hydrate fall through to the server copy.
+ * Keys are matched by name because the phone stores several characters' slots
+ * and the import can replace all of them at once; `aigirl:settings` and the
+ * character picker's slot do not contain "conversation" and are left alone.
+ */
+export function clearAllLocalConversations(): void {
+  if (typeof localStorage === 'undefined')
+    return
+  const doomed: string[] = []
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index)
+    if (key?.startsWith('aigirl:') && key.includes('conversation'))
+      doomed.push(key)
+  }
+  for (const key of doomed)
+    localStorage.removeItem(key)
+}
+
 const EMOTION_SET = new Set([
   'neutral', 'happy', 'sad', 'angry', 'think', 'surprised', 'awkward', 'question', 'curious',
 ])
@@ -134,6 +184,7 @@ export async function recoverConversationFromServer(): Promise<{
         createdAt: message.createdAt,
         ...(emotion ? { emotion } : {}),
         ...(message.role === 'user' ? { replyStatus: 'answered' as const } : {}),
+        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       }
     }),
   }

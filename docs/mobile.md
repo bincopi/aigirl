@@ -1,5 +1,16 @@
 # 在手机上打开
 
+这里有两种做法，**先看这一节，再决定往下读哪部分**：
+
+1. **手机连电脑**（下面第一到三节）：电脑上跑服务端，手机用浏览器或 Capacitor 壳打开页面。
+   改动最少，但手机必须能连到电脑。
+2. **完全离线 App**（见文末"离线 App（路线 B）"）：服务端逻辑打进 APK，在手机里运行，
+   数据库存在手机的 OPFS 里。出门也能用，但打包步骤多。
+
+---
+
+## 手机连电脑
+
 服务端和前端是同一台机器上的两部分。手机上要能用，关键在于**页面和 `/api` 必须同源**：
 前端的请求都是相对路径（`/api/v1/...`、`/live2d/...`），换一个域名就会出现 CORS 和资源 404。
 
@@ -120,3 +131,95 @@ npm run dev
   `live2d` 目录（`npm run build` 会把 `public` 拷过去）。
 - **没有声音、但控制台没有报错**：先看 设置 → 语音 里"服务端语音"是否可用；
   不可用时会自动退回系统语音，而某些桌面浏览器没有中文音色。
+
+---
+
+## 离线 App（路线 B）
+
+服务端不打成远程 API，而是和页面一起打进 APK：Hono 的 `createApp` 跑在 Web Worker 里，
+数据库用 `@sqlite.org/sqlite-wasm` 存在手机的 OPFS 中。手机不需要连接电脑。
+
+### 分层
+
+| 位置 | 桌面 | 手机 |
+|---|---|---|
+| 入口 | `apps/server/src/index.ts`（`@hono/node-server`） | `apps/server/src/phone/worker.ts`（Web Worker） |
+| 数据库 | `openDatabase()`，`node:sqlite` 文件 | `openOpfsDatabase()`，sqlite-wasm + `opfs-sahpool` |
+| 附件 | `attachments/store.ts`，`node:fs` | `attachments/opfs.ts` |
+| 语音 | `speech/desktop.ts`（Azure / Edge） | `speech/phone.ts`（第三方 HTTP `/audio/speech`，可选） |
+| 配置 | `.env`，`env.ts` | 设置 → 模型，存 localStorage，启动时送给 Worker |
+
+`createApp`、`CharacterHub`、所有 store、schema 与迁移、prompt、生活模拟、记忆抽取
+都是同一份代码；两个入口的区别只在上面这几格。
+
+### 请求怎么走
+
+`apps/web/src/lib/worker-fetch.ts` 在页面加载时替换 `window.fetch`，凡是 `/api/` 开头的请求
+都转给 Worker，`lib/api.ts` 不需要改动。三条规则来自真机验证，不要"简化"：
+
+1. `Request` 不能结构化克隆给 Worker（`DataCloneError`），所以拆成 method/url/headers/body，
+   body 用可转移的 `ArrayBuffer`。
+2. 中止要同时 abort 请求信号（聊天路由轮询它）和取消响应流（只有它才会触发 Hono 的 `onAbort`）。
+3. 调用方依赖 `AbortError` 判断"回复被停下"，中止前后都要按这个语义返回。
+
+### 构建
+
+一条命令出 APK（需要 JDK 17+、Android SDK 和已加进 PATH 的 `adb`）：
+
+```bash
+cd apps/web
+npm run android:apk
+# 产物：apps/web/android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+`android:apk` = `build:phone`（`vite.phone.config.ts` → `dist-phone`）+ `cap sync android`
++ `./gradlew assembleDebug`。只想同步网页产物不进 Gradle 时用 `npm run android:sync`。
+
+产物里有 `worker-*.js`（服务端 + 路由）、`sqlite3-*.wasm`（860 KB）、页面资源，
+以及 `public/live2d` 里留下的模型。**Live2D 模型是体积大头**：现在 `public/live2d` 共 48 MB，
+部分模型在 `.gitignore` 里，只有本机有。
+
+Gradle 首次运行需要下载 591 MB 的分发包。本机已缓存在
+`~/.gradle/wrapper/dists/gradle-9.8.2-all/`，用 `--offline` 可直接构建；换机器时把
+`android/gradle/wrapper/gradle-wrapper.properties` 的 `distributionUrl` 指到能连通的镜像
+（本机用的是腾讯镜像，配了 SHA-256 校验），或直接复制缓存目录。
+
+### 已知限制
+
+- 语音默认没有服务端 provider，前端退回浏览器语音。设置 → 模型里填了兼容 OpenAI
+  `/audio/speech` 的地址后，`speech/phone.ts` 会注入 `HttpSpeechSynthesizer`，
+  `/api/v1/tts` 就能用了；没填时它回 503，前端自动退回系统语音。
+- 附件在手机上是 blob URL（`lib/use-attachment-url.ts`），不是可直接分享的服务器链接。
+- 修改 API Key 或接口地址后需要重新打开 App：Worker 在页面加载时已按旧配置启动。
+  数据库在 OPFS 里，重开不会丢。设置里的「测试连接」用的是表单里当前填的值，
+  不需要先保存。
+- 模型接口必须允许 `https://localhost` 这个 Origin（App 内页面的 origin）。DeepSeek 与
+  Gemini 的 OpenAI 兼容端点都已实测可用。注意 SDK 默认会加 `x-stainless-*` 遥测头，
+  这些头会触发 CORS 预检并被服务商拒绝，所以手机端的模型客户端走
+  `phone/provider-fetch.ts` 把这些头剥掉——没有它，设置里的测试能通过、真正的聊天却报
+  "Connection error"。
+- 键盘弹出时 Android 会缩小布局视口。手机上的 `.app-shell` 宽度因此直接取 `100vw`
+  （`@media (pointer: coarse) and (max-width: 560px)`），不能沿用桌面端按 `dvh` 算出的
+  9:16 宽度，否则一开始打字整个舞台就会被压成一条窄柱。
+
+### 把电脑端数据搬到手机
+
+聊天、记忆、关系、生活模拟都在同一个 SQLite 库里，导出成一个 JSON 备份，手机再导入：
+
+```bash
+# 在电脑上（仓库根目录）
+npx tsx scripts/export-backup.ts
+# 生成 data/aigirl-backup-YYYY-MM-DD.json
+
+# 传到手机
+adb push data/aigirl-backup-*.json /sdcard/Download/
+```
+
+然后在 App 里打开 **设置 → 数据 → 从电脑导入**，选这个文件。流程是「先读、后确认、再写」：
+读取后会显示记忆/消息/对话条数和导出时间，确认后才在**一个事务里**清空并写入，
+中途失败数据库保持原样。导入是**覆盖**而不是合并。导入完按「重新打开应用」，
+页面会重新从数据库读取（本地的对话缓存会被清掉，否则它会盖住导入的记录）。
+
+导出脚本和 `/api/v1/backup/export` 用的是同一个 `exportBackup()`，格式不会两边走样；
+文件里的 `format`/`version` 字段会被校验，不是备份或版本太新都会被拒绝。

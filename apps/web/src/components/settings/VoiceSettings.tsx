@@ -38,7 +38,11 @@ export function VoiceSettings() {
   // server started before a key was set) has to be honest about it and use the
   // browser instead of offering a choice that silently does nothing.
   const usingServer = speechEngine === 'server' && serverSpeech
-  const providerLabel = serverState.provider === 'azure' ? 'Azure' : 'Edge'
+  const providerLabel = serverState.provider === 'azure'
+    ? 'Azure'
+    : serverState.provider === 'http'
+      ? '自定义接口'
+      : 'Edge'
 
   function testVoice() {
     setTestError(null)

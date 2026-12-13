@@ -140,6 +140,13 @@ export function buildSystemPrompt(input: {
    * prompts then allow `[裂开]`-style labels, which the speech layer strips.
    */
   stickerStyle?: boolean | undefined
+  /**
+   * Whether the newest user turn carries files.
+   *
+   * Without a word about it she tends to ignore what was sent, or to describe
+   * an image she never received when the model has no vision.
+   */
+  hasAttachments?: boolean | undefined
 }): string {
   const name = input.userName?.trim() || '你'
   const now = input.now ?? new Date()
@@ -223,6 +230,16 @@ export function buildSystemPrompt(input: {
     '- forget_memory：忘记一条不再正确的记忆。',
     '- 只有真正需要时才调用工具。大多数回合不需要写记忆。',
   )
+
+  if (input.hasAttachments) {
+    parts.push(
+      '',
+      '附件规则：',
+      '- 对方这一条消息带了文件或图片。文字文件的内容已经附在消息里，可以直接回应；图片会以图片形式一起送来。',
+      '- 如果某张图片或某个文件你看不到内容（例如模型不支持读图），就直说“我这边看不到这张图/这个文件”，不要凭空描述它里面的东西。',
+      '- 看完之后用一句自然的话回应，不要复述文件名或把内容念一遍。',
+    )
+  }
 
   if (input.summary?.trim()) {
     parts.push(

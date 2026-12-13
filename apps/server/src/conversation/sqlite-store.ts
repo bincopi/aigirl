@@ -1,15 +1,28 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDatabase } from '../db/types'
 
-import type { ChatMessage, EmotionName } from '@aigirl/shared'
-import { isEmotionName, normalizeAssistantText } from '@aigirl/shared'
+import type { ChatAttachment, ChatMessage, EmotionName } from '@aigirl/shared'
+import { isChatAttachment, isEmotionName, normalizeAssistantText } from '@aigirl/shared'
 
 interface MessageRow {
   id: string
   conversation_id: string
   role: string
   content: string
+  attachments: string
   emotion: string | null
   created_at: number
+}
+
+function parseAttachments(raw: string | null): ChatAttachment[] {
+  if (!raw)
+    return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed.filter(isChatAttachment) : []
+  }
+  catch {
+    return []
+  }
 }
 
 export interface StoredConversationMessage {
@@ -19,10 +32,11 @@ export interface StoredConversationMessage {
   content: string
   createdAt: number
   emotion?: EmotionName | undefined
+  attachments?: ChatAttachment[] | undefined
 }
 
 export class SqliteConversationStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: SqlDatabase) {}
 
   ensureConversation(id: string, characterId: string): void {
     const now = Date.now()
@@ -34,11 +48,13 @@ export class SqliteConversationStore {
   }
 
   upsertMessage(message: StoredConversationMessage): void {
+    const attachments = message.attachments?.length ? JSON.stringify(message.attachments) : '[]'
     this.db.prepare(`
-      INSERT INTO messages (id, conversation_id, role, content, emotion, created_at, stored_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO messages (id, conversation_id, role, content, attachments, emotion, created_at, stored_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         content = excluded.content,
+        attachments = excluded.attachments,
         emotion = excluded.emotion,
         created_at = excluded.created_at,
         stored_at = excluded.stored_at
@@ -47,6 +63,7 @@ export class SqliteConversationStore {
       message.conversationId,
       message.role,
       message.role === 'assistant' ? normalizeAssistantText(message.content) : message.content,
+      attachments,
       message.emotion ?? null,
       message.createdAt,
       Date.now(),
@@ -55,7 +72,7 @@ export class SqliteConversationStore {
 
   listRecent(conversationId: string, limit = 40): ChatMessage[] {
     const rows = this.db.prepare(`
-      SELECT id, conversation_id, role, content, emotion, created_at
+      SELECT id, conversation_id, role, content, attachments, emotion, created_at
       FROM messages
       WHERE conversation_id = ?
       ORDER BY created_at DESC
@@ -64,12 +81,14 @@ export class SqliteConversationStore {
 
     return rows.reverse().map((row) => {
       const emotion = row.emotion && isEmotionName(row.emotion) ? row.emotion : undefined
+      const attachments = parseAttachments(row.attachments)
       return {
         id: row.id,
         role: row.role === 'assistant' ? 'assistant' : 'user',
         content: row.role === 'assistant' ? normalizeAssistantText(row.content) : row.content,
         createdAt: row.created_at,
         ...(emotion ? { emotion } : {}),
+        ...(attachments.length ? { attachments } : {}),
       }
     })
   }

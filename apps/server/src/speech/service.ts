@@ -1,52 +1,68 @@
-import { AzureSpeechSynthesizer } from './azure'
-import { EdgeSpeechSynthesizer, SpeechInputError } from './edge'
-import { DEFAULT_SPEECH_VOICE } from './types'
+import { DEFAULT_SPEECH_VOICE, SpeechInputError } from './types'
 
 import type { SpeechProviderId, SpeechSynthesizer, SpeechVoice } from './types'
 
 export interface SpeechServiceOptions {
-  /** `auto` picks Azure when configured and falls back to Edge otherwise. */
+  /** `auto` picks the first available provider; explicit ids pin one. */
   provider: 'auto' | SpeechProviderId
   /** Preferred default voice, used by `/tts/voices` and as the synthesis default. */
   defaultVoice: string
   /** Azure voice style applied when a request does not name one. */
   defaultStyle?: string | undefined
-  azureKey: string | undefined
-  azureRegion: string | undefined
+  /**
+   * Providers in preference order. Empty means "this build has no server-side
+   * speech"; the client then falls back to the browser's own voice.
+   *
+   * Required (not defaulted to Edge/Azure) so this module has no static import
+   * of any provider and can be bundled into a Web Worker, where Edge's Node
+   * sockets do not exist.
+   */
+  providers: readonly SpeechSynthesizer[]
+}
+
+/** Stands in when a build has no providers, so `active` is never undefined. */
+const NO_SPEECH: SpeechSynthesizer = {
+  id: 'none',
+  available: false,
+  unavailableReason: '这个版本没有配置服务端语音。',
+  voices: async () => [],
+  synthesize: async () => {
+    throw new SpeechInputError('这个版本没有配置服务端语音。', 'PROVIDER_UNAVAILABLE')
+  },
 }
 
 /**
  * Chooses a synthesizer and exposes the pieces the routes need.
  *
  * Provider selection is deliberately boring: `auto` means "use what is
- * configured", and an explicit `azure` with no key is refused at startup by the
- * env schema, so the only failure here is a voice name that belongs to the
- * other provider.
+ * configured", in the order the providers were given. An explicit id that no
+ * provider carries falls back to the first available one rather than failing a
+ * request — the same forgiving behaviour the voice picker relies on.
+ *
+ * Takes the providers instead of building them so a phone build can hand in
+ * something that does not need Node sockets.
  */
 export class SpeechService {
   readonly defaultVoice: string
   readonly defaultStyle: string | undefined
-  private readonly edge = new EdgeSpeechSynthesizer()
-  private readonly azure: AzureSpeechSynthesizer
+  private readonly providers: readonly SpeechSynthesizer[]
   private readonly preferred: 'auto' | SpeechProviderId
 
   constructor(options: SpeechServiceOptions) {
     this.preferred = options.provider
     this.defaultVoice = options.defaultVoice || DEFAULT_SPEECH_VOICE
     this.defaultStyle = options.defaultStyle?.trim() || undefined
-    this.azure = new AzureSpeechSynthesizer({
-      key: options.azureKey,
-      region: options.azureRegion,
-    })
+    this.providers = options.providers
   }
 
   /** The provider this service will actually use right now. */
   get active(): SpeechSynthesizer {
-    if (this.preferred === 'azure')
-      return this.azure
-    if (this.preferred === 'edge')
-      return this.edge
-    return this.azure.available ? this.azure : this.edge
+    if (this.preferred !== 'auto') {
+      const pinned = this.providers.find(provider => provider.id === this.preferred)
+      if (pinned?.available)
+        return pinned
+    }
+    return this.providers.find(provider => provider.available) ?? this.providers[0] ?? NO_SPEECH
   }
 
   get serverTts(): boolean {
@@ -54,11 +70,10 @@ export class SpeechService {
   }
 
   /**
-   * Voices from every configured provider, Azure first when it is available
-   * because that is where the character's own voice lives.
+   * Voices from every configured provider, in preference order.
    */
   async voices(): Promise<SpeechVoice[]> {
-    const providers = this.azure.available ? [this.azure, this.edge] : [this.edge]
+    const providers = this.providers.filter(provider => provider.available)
     const lists = await Promise.all(providers.map(async (provider) => {
       try {
         return await provider.voices()
@@ -70,8 +85,8 @@ export class SpeechService {
     }))
     // Azure and Edge both carry e.g. `zh-CN-XiaoxiaoNeural`. Keeping both
     // entries gives the picker two <option>s with the same value: selecting
-    // the second fires no change event and the label is ambiguous. Azure is
-    // listed first and wins the duplicate.
+    // the second fires no change event and the label is ambiguous. The earlier
+    // provider in preference order wins the duplicate.
     const seen = new Set<string>()
     return lists.flat().filter((voice) => {
       if (seen.has(voice.id))
@@ -139,12 +154,13 @@ export class SpeechService {
           return active
       }
       catch {
-        // Fall through to the other provider; synthesize will surface the
+        // Fall through to the other providers; synthesize will surface the
         // real error with a clearer message.
       }
     }
-    const other = active === this.azure ? this.edge : this.azure
-    if (other.available) {
+    for (const other of this.providers) {
+      if (other === active || !other.available)
+        continue
       try {
         const voices = await other.voices()
         if (voices.some(option => option.id === voice))
@@ -158,7 +174,8 @@ export class SpeechService {
   }
 
   close() {
-    this.edge.close()
+    for (const provider of this.providers)
+      provider.close?.()
   }
 }
 

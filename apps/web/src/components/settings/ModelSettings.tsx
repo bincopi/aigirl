@@ -3,6 +3,9 @@ import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 
 import { useHealthStore } from '../../store/useHealthStore'
+import { ServerSettings } from './ServerSettings'
+import { PhoneModelSettings } from './PhoneModelSettings'
+import { isPhoneBuild } from '../../lib/phone-build'
 import { useSettingsStore } from '../../store/useSettingsStore'
 import { LIVE2D_MODELS, detectAvailableModels, findLive2DModel } from '../../lib/live2d-models'
 import type { Live2DModelOption } from '../../lib/live2d-models'
@@ -39,9 +42,11 @@ export function ModelSettings() {
 
   return (
     <section className="settings-section">
+      {isPhoneBuild() ? <PhoneModelSettings /> : <ServerSettings />}
+
       <div className="settings-section-head">
         <h3>模型</h3>
-        <p>对话由服务端转发，API Key 不会进入浏览器。</p>
+        <p>{isPhoneBuild() ? '来自上面填写的接口。' : '对话由服务端转发，API Key 不会进入浏览器。'}</p>
       </div>
 
       <div className={`status-card ${configured ? 'is-ready' : 'is-off'}`}>
