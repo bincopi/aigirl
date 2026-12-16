@@ -13,6 +13,7 @@ import { createRelationshipRoute } from './routes/relationship'
 import { createSpeechRoute } from './routes/speech'
 import { createSystemRoute } from './routes/system'
 import { createLifeRoute } from './routes/life'
+import { createProactiveRoute } from './routes/proactive'
 import { CHARACTER_HEADER, resolveRequestRuntime } from './runtime'
 
 import type { AppEnv, CharacterHubLike } from './runtime'
@@ -106,6 +107,7 @@ export function createApp(input: {
   app.route('/api/v1/compact', createCompactRoute())
   app.route('/api/v1/conversation', createConversationRoute())
   app.route('/api/v1/life', createLifeRoute())
+  app.route('/api/v1/proactive', createProactiveRoute())
   app.route('/api/v1', createSpeechRoute())
   app.route('/api/v1/chat', createChatRoute())
   app.route('/api/v1/attachments', createAttachmentRoute())

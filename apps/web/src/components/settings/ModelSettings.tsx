@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { RefreshCw } from 'lucide-react'
 
+import { useChatStore } from '../../store/useChatStore'
 import { useHealthStore } from '../../store/useHealthStore'
 import { ServerSettings } from './ServerSettings'
 import { PhoneModelSettings } from './PhoneModelSettings'
@@ -21,9 +22,13 @@ export function ModelSettings() {
   const setTemperature = useSettingsStore(state => state.setTemperature)
   const userName = useSettingsStore(state => state.userName)
   const setUserName = useSettingsStore(state => state.setUserName)
-  const live2dModelId = useSettingsStore(state => state.live2dModel)
-  const setLive2dModel = useSettingsStore(state => state.setLive2dModel)
-  const live2dModel = findLive2DModel(live2dModelId)
+  const globalLive2dModelId = useSettingsStore(state => state.live2dModel)
+  const live2dModels = useSettingsStore(state => state.live2dModels)
+  const setLive2dModelFor = useSettingsStore(state => state.setLive2dModelFor)
+  const character = useChatStore(state => state.character)
+  const live2dModel = findLive2DModel(
+    live2dModels[character.id] ?? character.live2dModelId ?? globalLive2dModelId,
+  )
   const [modelOptions, setModelOptions] = useState<readonly Live2DModelOption[]>(LIVE2D_MODELS)
   const configured = health?.capabilities.chat === true
 
@@ -107,7 +112,7 @@ export function ModelSettings() {
             key={model.id}
             type="button"
             className={`model-card ${model.id === live2dModel.id ? 'is-active' : ''}`}
-            onClick={() => setLive2dModel(model.id)}
+            onClick={() => setLive2dModelFor(character.id, model.id)}
             aria-pressed={model.id === live2dModel.id}
           >
             <span className="model-card-name">{model.label}</span>

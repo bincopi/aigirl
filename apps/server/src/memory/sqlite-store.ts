@@ -66,6 +66,7 @@ interface MemoryRow {
   updated_at: number
   superseded_by: string | null
   version: number
+  shared?: number | null
 }
 
 interface MemorySuppressionRow {
@@ -213,6 +214,7 @@ function rowToMemory(row: MemoryRow): MemoryEntry {
     updatedAt: row.updated_at,
     ...(row.superseded_by === null ? {} : { supersededBy: row.superseded_by }),
     version: row.version,
+    ...(row.shared ? { shared: true } : {}),
   }
 }
 
@@ -460,6 +462,7 @@ export class SqliteMemoryStore implements MemoryStore {
   async list(options: MemoryListOptions = {}): Promise<MemoryEntry[]> {
     await this.readyPromise
     this.refreshTemporalStatusesNow(options.now ?? Date.now())
+    this.expireStaleCandidates(options.now ?? Date.now())
     const statuses = options.status === undefined
       ? ['active']
       : options.status === 'all'
@@ -662,6 +665,10 @@ export class SqliteMemoryStore implements MemoryStore {
       updatedAt: input.updatedAt ?? now,
       ...(existing?.supersededBy ? { supersededBy: existing.supersededBy } : {}),
       version: existing ? existing.version + 1 : 1,
+      // Only basic profile facts can be shared, and only when user opts in.
+      ...(((input.shared ?? existing?.shared) && (type === 'profile' || type === 'identity'))
+        ? { shared: true }
+        : {}),
     }
 
     return this.transaction(() => {
@@ -679,8 +686,8 @@ export class SqliteMemoryStore implements MemoryStore {
           pending_action, valid_from, valid_until, event_at, due_at,
           temporal_status, temporal_expression, temporal_precision, timezone,
           recurrence_rule, temporal_completed_at, last_accessed_at, access_count,
-          created_at, updated_at, superseded_by, version
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, updated_at, superseded_by, version, shared
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           type = excluded.type,
           level = excluded.level,
@@ -710,7 +717,8 @@ export class SqliteMemoryStore implements MemoryStore {
           access_count = excluded.access_count,
           updated_at = excluded.updated_at,
           superseded_by = excluded.superseded_by,
-          version = excluded.version
+          version = excluded.version,
+          shared = excluded.shared
       `).run(
         entry.id,
         this.characterId,
@@ -744,6 +752,7 @@ export class SqliteMemoryStore implements MemoryStore {
         entry.updatedAt,
         entry.supersededBy ?? null,
         entry.version,
+        entry.shared ? 1 : 0,
       )
 
       this.indexMemory(entry)
@@ -752,6 +761,30 @@ export class SqliteMemoryStore implements MemoryStore {
 
       return entry
     })
+  }
+
+  /** Basic profile facts other characters marked shareable. Opt-in only. */
+  sharedProfileMemories(limit = 4): MemoryEntry[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM memories
+      WHERE shared = 1 AND status = 'active' AND character_id != ?
+        AND type IN ('profile', 'identity') AND sensitivity != 'sensitive'
+      ORDER BY importance DESC, updated_at DESC
+      LIMIT ?
+    `).all(this.characterId, limit) as unknown as MemoryRow[]
+    return rows.map(rowToMemory)
+  }
+
+  /** Candidates nobody reviewed for 30 days expire instead of piling up. */
+  expireStaleCandidates(now = Date.now()): number {
+    const cutoff = now - 30 * 24 * 60 * 60 * 1000
+    const rows = this.db.prepare(`
+      SELECT * FROM memories
+      WHERE character_id = ? AND status = 'candidate' AND created_at < ?
+    `).all(this.characterId, cutoff) as unknown as MemoryRow[]
+    for (const row of rows)
+      this.purgeMemory(rowToMemory(row), 'candidate-expired')
+    return rows.length
   }
 
   async search(query: MemorySearchQuery): Promise<ScoredMemory[]> {

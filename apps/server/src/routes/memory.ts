@@ -23,6 +23,7 @@ const memoryWriteSchema = z.object({
   importance: z.number().min(0).max(1).optional(),
   stability: z.number().min(1).max(3650).optional(),
   sensitivity: z.enum(['normal', 'sensitive']).optional(),
+  shared: z.boolean().optional(),
   needsConfirmation: z.boolean().optional(),
   sourceMessageIds: z.array(z.string()).max(20).optional(),
   validFrom: z.number().int().nonnegative().optional(),

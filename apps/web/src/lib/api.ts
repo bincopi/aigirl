@@ -1,5 +1,6 @@
 import type {
   CharacterListResponse,
+  ChatMessage,
   ChatStreamEvent,
   CompactRequest,
   CompactResponse,
@@ -120,6 +121,54 @@ export function fetchConversationHistory(): Promise<{
   return getJson('/api/v1/conversation')
 }
 
+export interface MessagePage {
+  messages: ChatMessage[]
+  total: number
+  nextCursor: string | null
+  conversationId: string | null
+}
+
+export async function fetchMessagePage(options: {
+  conversationId?: string | undefined
+  before?: string | undefined
+  beforeAt?: number | undefined
+  beforeId?: string | undefined
+  limit?: number | undefined
+  query?: string | undefined
+  date?: string | undefined
+  favoriteOnly?: boolean | undefined
+} = {}): Promise<MessagePage> {
+  const params = new URLSearchParams()
+  if (options.conversationId) params.set('conversationId', options.conversationId)
+  if (options.before) params.set('before', options.before)
+  if (options.beforeAt) params.set('beforeAt', String(options.beforeAt))
+  if (options.beforeId) params.set('beforeId', options.beforeId)
+  if (options.limit) params.set('limit', String(options.limit))
+  if (options.query) params.set('q', options.query)
+  if (options.date) params.set('date', options.date)
+  if (options.favoriteOnly) params.set('favorite', '1')
+  return await getJson<MessagePage>(`/api/v1/conversation/messages?${params.toString()}`)
+}
+
+export async function setMessageFavorite(id: string, favorite: boolean): Promise<void> {
+  const response = await fetch(resolveUrl(`/api/v1/conversation/messages/${encodeURIComponent(id)}/favorite`), {
+    method: 'POST',
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ favorite }),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+}
+
+export async function deleteMessage(id: string): Promise<void> {
+  const response = await fetch(resolveUrl(`/api/v1/conversation/messages/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    headers: apiHeaders(),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+}
+
 export async function deleteConversationHistory(): Promise<{
   conversations: number
   messages: number
@@ -138,6 +187,10 @@ export async function deleteConversationHistory(): Promise<{
     attachments: number
     attachmentFailures: number
   }
+}
+
+export async function fetchLifeToday(): Promise<import('@aigirl/shared').LifeTodaySnapshot> {
+  return await getJson('/api/v1/life/today')
 }
 
 export function fetchRelationship(): Promise<RelationshipSnapshot> {

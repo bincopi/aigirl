@@ -241,4 +241,83 @@ describe('backup export/import', () => {
     expect(target.prepare('SELECT COUNT(*) AS count FROM memory_versions').get()).toMatchObject({ count: 0 })
   })
 
+
+  it('merge import keeps local rows, conflict preview counts, rollback restores', async () => {
+    const target = await openTempDatabase()
+    const app = createAppOn(target)
+    await app.request('/api/v1/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'profile', body: '本机原有记忆。', description: '本机' }),
+    })
+
+    const source = await openTempDatabase()
+    const sourceApp = createAppOn(source)
+    await sourceApp.request('/api/v1/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'profile', body: '另一台设备的记忆。', description: '远端' }),
+    })
+    const exported = await (await sourceApp.request('/api/v1/backup/export')).text()
+
+    const inspected = await app.request('/api/v1/backup/inspect', { method: 'POST', body: form(exported) })
+    const inspection = await inspected.json() as { conflicts: Array<{ table: string, conflicting: number }> }
+    expect(Array.isArray(inspection.conflicts)).toBe(true)
+
+    const merged = await app.request('/api/v1/backup/import?mode=merge', { method: 'POST', body: form(exported) })
+    expect(merged.status).toBe(200)
+    const bodies = (target.prepare('SELECT body FROM memories').all() as Array<{ body: string }>)
+      .map(row => row.body)
+    expect(bodies).toContain('本机原有记忆。')
+    expect(bodies).toContain('另一台设备的记忆。')
+
+    // Rollback returns to the pre-merge snapshot.
+    const rolled = await app.request('/api/v1/backup/rollback', { method: 'POST' })
+    expect(rolled.status).toBe(200)
+    const after = (target.prepare('SELECT body FROM memories').all() as Array<{ body: string }>)
+      .map(row => row.body)
+    expect(after).toContain('本机原有记忆。')
+    expect(after).not.toContain('另一台设备的记忆。')
+  })
+
+  it('carries attachment bytes through export and import', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigirl-backup-att-'))
+    temporaryDirectories.push(directory)
+    const source = await openTempDatabase()
+    const sourceStore = new AttachmentStore(join(directory, 'source'))
+    const saved = await sourceStore.save('mai', {
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      bytes: new TextEncoder().encode('附件内容'),
+    })
+    source.prepare("INSERT INTO conversations (id, character_id, created_at, updated_at) VALUES ('c1', 'mai', 1, 1)").run()
+    source.prepare(`
+      INSERT INTO messages (id, conversation_id, role, content, attachments, emotion, created_at, stored_at)
+      VALUES ('m1', 'c1', 'user', '看附件', ?, NULL, 1, 1)
+    `).run(JSON.stringify([saved]))
+    const hub = new CharacterHub({
+      database: source as never,
+      config: parseAppConfig({}),
+      attachmentStore: sourceStore,
+    })
+    const sourceApp = createApp({ hub })
+    const exported = await (await sourceApp.request('/api/v1/backup/export')).text()
+    const envelope = parseBackup(exported)
+    expect(envelope.attachments).toHaveLength(1)
+
+    const target = await openTempDatabase()
+    const targetStore = new AttachmentStore(join(directory, 'target'))
+    const targetHub = new CharacterHub({
+      database: target as never,
+      config: parseAppConfig({}),
+      attachmentStore: targetStore,
+    })
+    const targetApp = createApp({ hub: targetHub })
+    const imported = await targetApp.request('/api/v1/backup/import', { method: 'POST', body: form(exported) })
+    expect(imported.status).toBe(200)
+    const result = await imported.json() as { attachmentsRestored: number }
+    expect(result.attachmentsRestored).toBe(1)
+    const loaded = await targetStore.load('mai', saved.id)
+    expect(new TextDecoder().decode(loaded?.bytes)).toBe('附件内容')
+  })
 })

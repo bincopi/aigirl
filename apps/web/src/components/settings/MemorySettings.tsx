@@ -10,6 +10,7 @@ import type {
 } from '@aigirl/shared'
 
 import { fetchMemorySource } from '../../lib/api'
+import { useSettingsStore } from '../../store/useSettingsStore'
 import { useMemoryStore } from '../../store/useMemoryStore'
 
 interface Draft {
@@ -20,11 +21,17 @@ interface Draft {
   body: string
   tags: string
   status?: MemoryStatus
+  sensitivity: 'normal' | 'sensitive'
+  validUntil: string
+  shared: boolean
 }
 
 const emptyDraft: Draft = {
   type: 'other',
   level: 2,
+  sensitivity: 'normal',
+  validUntil: '',
+  shared: false,
   description: '',
   body: '',
   tags: '',
@@ -224,6 +231,8 @@ export function MemorySettings({ onLocateSource }: {
   const setTemporalStatus = useMemoryStore(state => state.setTemporalStatus)
   const clear = useMemoryStore(state => state.clear)
   const [draft, setDraft] = useState<Draft>(emptyDraft)
+  const sharedProfileEnabled = useSettingsStore(state => state.sharedProfileEnabled)
+  const setSharedProfileEnabled = useSettingsStore(state => state.setSharedProfileEnabled)
   const [saving, setSaving] = useState(false)
   const [inboxQuery, setInboxQuery] = useState('')
   const [inboxFilter, setInboxFilter] = useState<'all' | 'conflict' | 'replacement' | 'temporal' | 'sensitive'>('all')
@@ -279,6 +288,11 @@ export function MemorySettings({ onLocateSource }: {
         description: draft.description,
         body: draft.body,
         tags: draft.tags.split(/[,，、\s]+/).map(tag => tag.trim()).filter(Boolean).slice(0, 8),
+        sensitivity: draft.sensitivity,
+        shared: draft.shared,
+        ...(draft.validUntil
+          ? { validUntil: Date.parse(`${draft.validUntil}T23:59:59+08:00`) }
+          : {}),
         ...(draft.status ? { status: draft.status } : {}),
       })
       setDraft(emptyDraft)
@@ -297,6 +311,11 @@ export function MemorySettings({ onLocateSource }: {
       body: entry.body,
       tags: entry.tags.join('，'),
       status: entry.status,
+      sensitivity: entry.sensitivity,
+      validUntil: entry.validUntil
+        ? new Date(entry.validUntil).toISOString().slice(0, 10)
+        : '',
+      shared: entry.shared ?? false,
     })
   }
 
@@ -511,6 +530,16 @@ export function MemorySettings({ onLocateSource }: {
         </div>
       )}
 
+      <button
+        type="button"
+        className={`toggle-row ${sharedProfileEnabled ? 'is-on' : ''}`}
+        onClick={() => setSharedProfileEnabled(!sharedProfileEnabled)}
+        aria-pressed={sharedProfileEnabled}
+      >
+        <span>跨角色共享基础资料（默认关；只共享你逐条标记的资料/身份记忆）</span>
+        <i />
+      </button>
+
       <div className="memory-form">
         <div className="memory-section-title">
           <span>{draft.id ? '编辑记忆' : '手动添加记忆'}</span>
@@ -569,6 +598,40 @@ export function MemorySettings({ onLocateSource }: {
             onChange={event => setDraft(current => ({ ...current, tags: event.target.value }))}
           />
         </label>
+        <div className="field-row">
+          <label className="field">
+            <span>敏感级别</span>
+            <select
+              value={draft.sensitivity}
+              onChange={event => setDraft(current => ({
+                ...current,
+                sensitivity: event.target.value as 'normal' | 'sensitive',
+              }))}
+            >
+              <option value="normal">普通</option>
+              <option value="sensitive">敏感</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>有效期至（可空）</span>
+            <input
+              type="date"
+              value={draft.validUntil}
+              onChange={event => setDraft(current => ({ ...current, validUntil: event.target.value }))}
+            />
+          </label>
+        </div>
+        {(draft.type === 'profile' || draft.type === 'identity') && (
+          <button
+            type="button"
+            className={`toggle-row ${draft.shared ? 'is-on' : ''}`}
+            onClick={() => setDraft(current => ({ ...current, shared: !current.shared }))}
+            aria-pressed={draft.shared}
+          >
+            <span>可跨角色共享这条基础资料（需同时开启下方开关）</span>
+            <i />
+          </button>
+        )}
         <div className="button-row">
           <button type="button" className="primary-button" onClick={() => void submit()} disabled={!draft.body.trim() || saving}>
             <Plus size={15} />

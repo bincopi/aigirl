@@ -30,6 +30,14 @@ export function VoiceSettings() {
   const serverVoices = useSettingsStore(state => state.serverVoices)
   const serverVoice = serverVoices[character.id] ?? ''
   const setServerVoice = useSettingsStore(state => state.setServerVoice)
+  const voiceAutoSend = useSettingsStore(state => state.voiceAutoSend)
+  const setVoiceAutoSend = useSettingsStore(state => state.setVoiceAutoSend)
+  const proactiveEnabled = useSettingsStore(state => state.proactiveEnabled)
+  const proactiveDailyCap = useSettingsStore(state => state.proactiveDailyCap)
+  const proactiveQuietStart = useSettingsStore(state => state.proactiveQuietStart)
+  const proactiveQuietEnd = useSettingsStore(state => state.proactiveQuietEnd)
+  const proactiveTypes = useSettingsStore(state => state.proactiveTypes)
+  const setProactive = useSettingsStore(state => state.setProactive)
 
   const [testError, setTestError] = useState<string | null>(null)
   const supported = isSpeechSupported()
@@ -193,6 +201,97 @@ export function VoiceSettings() {
           停止
         </button>
       </div>
+
+      <div className="settings-section-head is-spaced">
+        <h3>语音输入与主动消息</h3>
+        <p>语音转文字后默认留在输入框里可编辑；主动消息只在有事时来，不刷存在感。</p>
+      </div>
+      <button
+        type="button"
+        className={`toggle-row ${voiceAutoSend ? 'is-on' : ''}`}
+        onClick={() => setVoiceAutoSend(!voiceAutoSend)}
+        aria-pressed={voiceAutoSend}
+      >
+        <span>语音输入后自动发送</span>
+        <i />
+      </button>
+      <button
+        type="button"
+        className={`toggle-row ${proactiveEnabled ? 'is-on' : ''}`}
+        onClick={() => setProactive({ proactiveEnabled: !proactiveEnabled })}
+        aria-pressed={proactiveEnabled}
+      >
+        <span>允许她主动联系（待跟进、重要日期、生活分享）</span>
+        <i />
+      </button>
+      {proactiveEnabled && (
+        <>
+          {([
+            ['followup', '待跟进提醒'],
+            ['date', '重要日期'],
+            ['life', '生活分享'],
+          ] as const).map(([kind, label]) => (
+            <button
+              key={kind}
+              type="button"
+              className={`toggle-row ${proactiveTypes[kind] ? 'is-on' : ''}`}
+              onClick={() => setProactive({
+                proactiveTypes: { ...proactiveTypes, [kind]: !proactiveTypes[kind] },
+              })}
+              aria-pressed={proactiveTypes[kind]}
+            >
+              <span>{label}</span>
+              <i />
+            </button>
+          ))}
+          <label className="settings-field">
+            <span>每日上限</span>
+            <input
+              type="number"
+              min={0}
+              max={10}
+              value={proactiveDailyCap}
+              onChange={event => setProactive({
+                proactiveDailyCap: Math.max(0, Math.min(10, Number(event.target.value) || 0)),
+              })}
+            />
+          </label>
+          <label className="settings-field">
+            <span>免打扰开始（时）</span>
+            <input
+              type="number"
+              min={0}
+              max={23}
+              value={proactiveQuietStart}
+              onChange={event => setProactive({
+                proactiveQuietStart: Math.max(0, Math.min(23, Number(event.target.value) || 0)),
+              })}
+            />
+          </label>
+          <label className="settings-field">
+            <span>免打扰结束（时）</span>
+            <input
+              type="number"
+              min={0}
+              max={23}
+              value={proactiveQuietEnd}
+              onChange={event => setProactive({
+                proactiveQuietEnd: Math.max(0, Math.min(23, Number(event.target.value) || 0)),
+              })}
+            />
+          </label>
+          <button
+            type="button"
+            className="outline-button"
+            onClick={() => {
+              if ('Notification' in window)
+                void Notification.requestPermission()
+            }}
+          >
+            允许系统通知（页面在后台时提醒）
+          </button>
+        </>
+      )}
 
       <div className="settings-note">
         {serverSpeech

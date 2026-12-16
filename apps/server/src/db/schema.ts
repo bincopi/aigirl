@@ -27,11 +27,37 @@ CREATE TABLE IF NOT EXISTS messages (
   emotion TEXT,
   created_at INTEGER NOT NULL,
   stored_at INTEGER NOT NULL,
+  favorite INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_conversation
   ON messages(conversation_id, created_at);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  message_id UNINDEXED,
+  conversation_id UNINDEXED,
+  search_text
+);
+
+-- Rolling context summary per character, so backups carry it server-side
+-- instead of only in one browser's localStorage.
+CREATE TABLE IF NOT EXISTS conversation_contexts (
+  character_id TEXT PRIMARY KEY,
+  conversation_id TEXT,
+  summary TEXT NOT NULL DEFAULT '',
+  covered_message_ids TEXT NOT NULL DEFAULT '[]',
+  version INTEGER NOT NULL DEFAULT 0,
+  estimated_tokens INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+-- Latest pre-import / pre-clear snapshot for rollback. One row only.
+CREATE TABLE IF NOT EXISTS backup_snapshots (
+  id TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  envelope TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
@@ -65,7 +91,8 @@ CREATE TABLE IF NOT EXISTS memories (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   superseded_by TEXT,
-  version INTEGER NOT NULL
+  version INTEGER NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_memories_status
@@ -523,5 +550,38 @@ export function prepareDatabase(db: SqlDatabase): void {
         ON model_usage(character_id, created_at);
     `)
     db.exec('PRAGMA user_version = 12')
+  }
+  if (version < 13) {
+    const columns = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
+    if (!columns.some(column => column.name === 'favorite'))
+      db.exec('ALTER TABLE messages ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0')
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+        message_id UNINDEXED,
+        conversation_id UNINDEXED,
+        search_text
+      );
+      CREATE TABLE IF NOT EXISTS conversation_contexts (
+        character_id TEXT PRIMARY KEY,
+        conversation_id TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        covered_message_ids TEXT NOT NULL DEFAULT '[]',
+        version INTEGER NOT NULL DEFAULT 0,
+        estimated_tokens INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS backup_snapshots (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        envelope TEXT NOT NULL
+      );
+    `)
+    db.exec('PRAGMA user_version = 13')
+  }
+  if (version < 14) {
+    const columns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    if (!columns.some(column => column.name === 'shared'))
+      db.exec('ALTER TABLE memories ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
+    db.exec('PRAGMA user_version = 14')
   }
 }

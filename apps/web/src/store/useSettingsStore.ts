@@ -40,6 +40,15 @@ interface SettingsState {
    * voice for this character".
    */
   serverVoices: Record<string, string>
+  /** Send voice-input text immediately instead of leaving it editable. */
+  voiceAutoSend: boolean
+  proactiveEnabled: boolean
+  proactiveDailyCap: number
+  proactiveQuietStart: number
+  proactiveQuietEnd: number
+  proactiveTypes: { followup: boolean, life: boolean, date: boolean }
+  live2dModels: Record<string, string>
+  sharedProfileEnabled: boolean
   setAutoSpeak: (value: boolean) => void
   setVoiceURI: (value: string) => void
   setRate: (value: number) => void
@@ -54,6 +63,16 @@ interface SettingsState {
   setShowCharacter: (value: boolean) => void
   setSpeechEngine: (value: 'server' | 'browser') => void
   setServerVoice: (characterId: string, value: string) => void
+  setVoiceAutoSend: (value: boolean) => void
+  setProactive: (patch: Partial<{
+    proactiveEnabled: boolean
+    proactiveDailyCap: number
+    proactiveQuietStart: number
+    proactiveQuietEnd: number
+    proactiveTypes: { followup: boolean, life: boolean, date: boolean }
+  }>) => void
+  setLive2dModelFor: (characterId: string, value: string) => void
+  setSharedProfileEnabled: (value: boolean) => void
   reset: () => void
 }
 
@@ -72,6 +91,14 @@ const defaults = {
   showCharacter: true,
   speechEngine: 'server' as const,
   serverVoices: {},
+  voiceAutoSend: false,
+  proactiveEnabled: true,
+  proactiveDailyCap: 2,
+  proactiveQuietStart: 23,
+  proactiveQuietEnd: 8,
+  proactiveTypes: { followup: true, life: true, date: true },
+  live2dModels: {},
+  sharedProfileEnabled: false,
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -96,6 +123,14 @@ export const useSettingsStore = create<SettingsState>()(
           ? { ...state.serverVoices, [characterId]: value }
           : Object.fromEntries(Object.entries(state.serverVoices).filter(([id]) => id !== characterId)),
       })),
+      setVoiceAutoSend: value => set({ voiceAutoSend: value }),
+      setProactive: patch => set(patch),
+      setLive2dModelFor: (characterId, value) => set(state => ({
+        live2dModels: value
+          ? { ...state.live2dModels, [characterId]: value }
+          : Object.fromEntries(Object.entries(state.live2dModels).filter(([id]) => id !== characterId)),
+      })),
+      setSharedProfileEnabled: value => set({ sharedProfileEnabled: value }),
       reset: () => set(defaults),
     }),
     {
@@ -116,6 +151,14 @@ export const useSettingsStore = create<SettingsState>()(
         showCharacter: state.showCharacter,
         speechEngine: state.speechEngine,
         serverVoices: state.serverVoices,
+        voiceAutoSend: state.voiceAutoSend,
+        proactiveEnabled: state.proactiveEnabled,
+        proactiveDailyCap: state.proactiveDailyCap,
+        proactiveQuietStart: state.proactiveQuietStart,
+        proactiveQuietEnd: state.proactiveQuietEnd,
+        proactiveTypes: state.proactiveTypes,
+        live2dModels: state.live2dModels,
+        sharedProfileEnabled: state.sharedProfileEnabled,
       }),
     },
   ),

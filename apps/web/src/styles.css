@@ -2662,3 +2662,38 @@ select:focus-visible {
   flex: 1;
   min-width: 0;
 }
+
+.message { position: relative; }
+.message-favorite {
+  position: absolute;
+  top: 2px;
+  right: -22px;
+  border: 0;
+  background: transparent;
+  color: var(--muted, #999);
+  cursor: pointer;
+  font-size: 13px;
+  opacity: 0;
+}
+.message:hover .message-favorite,
+.message-favorite.is-on { opacity: 1; }
+.message-favorite.is-on { color: #e6a817; }
+
+.history-results { display: grid; gap: 8px; max-height: 320px; overflow: auto; }
+.history-result p { margin: 2px 0 0; white-space: pre-wrap; word-break: break-word; }
+.history-result small { color: var(--muted, #888); }
+
+.message-actions { display: flex; gap: 4px; opacity: 0; margin-top: 2px; }
+.message:hover .message-actions { opacity: 1; }
+.message-actions button {
+  border: 0; background: transparent; color: var(--muted, #999);
+  cursor: pointer; padding: 2px; font-size: 11px;
+}
+.tool-button.is-listening { color: #d33; animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: 0.45; } }
+.proactive-banner { display: flex; justify-content: space-between; gap: 8px; }
+
+.stage-time-tint {
+  position: absolute; inset: 0; pointer-events: none;
+  transition: background 2s ease;
+}

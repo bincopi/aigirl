@@ -24,4 +24,6 @@ export interface AttachmentStoreLike {
   loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined>
   /** Remove the bytes and metadata for one attachment. Missing files are already deleted. */
   delete(characterId: string, id: string): Promise<void>
+  /** Restore an attachment with its original id (backup import). */
+  restore(characterId: string, attachment: ChatAttachment, bytes: Uint8Array): Promise<void>
 }

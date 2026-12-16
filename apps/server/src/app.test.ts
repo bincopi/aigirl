@@ -1053,4 +1053,27 @@ describe('access token', () => {
     expect(preflight.status).toBe(204)
     expect(preflight.headers.get('access-control-allow-headers')).toContain('X-Aigirl-Access-Token')
   })
+
+  it('surfaces due follow-ups as proactive candidates, nothing random', async () => {
+    const { app } = await createTestApp()
+    const empty = await app.request('/api/v1/proactive')
+    expect(empty.status).toBe(200)
+    const emptyBody = await empty.json() as { items: unknown[] }
+    expect(emptyBody.items).toEqual([])
+
+    await app.request('/api/v1/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'promise',
+        description: '交房租',
+        body: '提醒用户交房租。',
+        dueAt: Date.now() - 60_000,
+        temporalStatus: 'scheduled',
+      }),
+    })
+    const response = await app.request('/api/v1/proactive')
+    const body = await response.json() as { items: Array<{ kind: string, text: string }> }
+    expect(body.items.some(item => item.kind === 'followup' && item.text.includes('交房租'))).toBe(true)
+  })
 })

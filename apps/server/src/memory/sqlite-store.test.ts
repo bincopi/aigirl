@@ -81,7 +81,7 @@ describe('SqliteMemoryStore', () => {
 
     prepareDatabase(database)
 
-    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 12 })
+    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 14 })
     const columns = database.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
     expect(columns.map(column => column.name)).toEqual(expect.arrayContaining(['evidence', 'pending_action', 'event_at', 'due_at', 'temporal_status']))
     expect(database.prepare(
@@ -716,5 +716,38 @@ describe('layered recall and FTS pagination', () => {
       limit: 5,
     })
     expect(results.map(item => item.memory.id)).toContain(entry.id)
+  })
+
+  it('shares only opted-in profile facts across characters and expires stale candidates', async () => {
+    const { database, store } = await createStore()
+    await store.write({
+      type: 'profile',
+      description: '住在重庆',
+      body: '用户住在重庆。',
+      shared: true,
+      source: 'manual',
+    })
+    await store.write({
+      type: 'preference',
+      description: '喜欢乌龙茶',
+      body: '用户喜欢乌龙茶。',
+      shared: true,
+      source: 'manual',
+    })
+    const other = new SqliteMemoryStore(database, { characterId: 'second' })
+    const shared = other.sharedProfileMemories()
+    expect(shared.map(entry => entry.description)).toEqual(['住在重庆'])
+
+    const stale = await store.write({
+      type: 'other',
+      description: '很久没确认的候选',
+      body: '一条候选记忆。',
+      status: 'candidate',
+      source: 'manual',
+      createdAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+    })
+    expect(stale.status).toBe('candidate')
+    const listed = await store.list({ status: 'all', limit: 50 })
+    expect(listed.map(entry => entry.id)).not.toContain(stale.id)
   })
 })

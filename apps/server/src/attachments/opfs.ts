@@ -90,6 +90,18 @@ export class OpfsAttachmentStore implements AttachmentStoreLike {
     }
   }
 
+  async restore(characterId: string, attachment: ChatAttachment, bytes: Uint8Array): Promise<void> {
+    if (!CHARACTER_PATTERN.test(characterId) || !ATTACHMENT_ID_PATTERN.test(attachment.id))
+      throw new Error('附件 id 不合法。')
+    assertAcceptableSize(bytes.length)
+    const directory = await this.characterDir(characterId, true)
+    await writeFile(await directory.getFileHandle(attachment.id, { create: true }), copyBytes(bytes))
+    await writeFile(
+      await directory.getFileHandle(`${attachment.id}.json`, { create: true }),
+      new TextEncoder().encode(JSON.stringify(attachment)),
+    )
+  }
+
   async loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined> {
     if (attachment.kind !== 'text')
       return undefined

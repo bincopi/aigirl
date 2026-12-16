@@ -140,6 +140,16 @@ export function createChatRoute() {
     // Drop covered ids whose messages already left the payload, so legacy
     // oversized lists recover instead of failing every request.
     const requestContext = pruneContext(parsed.data.context, parsed.data.messages)
+    if (requestContext?.summary) {
+      try {
+        c.get('runtime').conversationStore.saveContext(
+          c.get('runtime').character.id,
+          parsed.data.conversationId?.trim() || 'local-default',
+          requestContext,
+        )
+      }
+      catch { /* summary sync is best-effort */ }
+    }
     const latestUser = [...storedMessages].reverse().find(message => message.role === 'user')
     let latestUserIndex = -1
     for (let index = storedMessages.length - 1; index >= 0; index -= 1) {
@@ -197,6 +207,13 @@ export function createChatRoute() {
       contextText: recallContext,
       limit: 8,
     })).map(item => item.memory)
+    if (c.req.header('x-shared-profile') === '1') {
+      const known = new Set(memories.map(memory => memory.id))
+      memories = [
+        ...memories,
+        ...memoryStore.sharedProfileMemories(2).filter(memory => !known.has(memory.id)),
+      ].slice(0, 10)
+    }
     const now = new Date()
 
     // She is asleep. Do not wake the model to role-play a sleeping person: the
@@ -333,6 +350,12 @@ export function createChatRoute() {
           })
           context = result.context
           warning = result.warning
+          if (result.compacted) {
+            try {
+              conversationStore.saveContext(character.id, conversationId, result.context)
+            }
+            catch { /* best-effort */ }
+          }
 
           if (result.compacted) {
             await stream.writeSSE({

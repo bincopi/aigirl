@@ -73,6 +73,8 @@ export interface CharacterCard {
    * unpublished persona keeps her schedule out of the repository.
    */
   lifeTemplate?: LifeTemplateSet
+  /** Live2D model id bound to this character; user setting can override. */
+  live2dModelId?: string
 }
 
 const SYSTEM_PROMPT = `

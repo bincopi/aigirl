@@ -41,6 +41,7 @@ export interface ChatMessage {
   replyStatus?: 'pending' | 'answered' | 'failed' | 'stopped' | 'asleep' | undefined
   /** Files sent with this message; see `ChatAttachment`. */
   attachments?: ChatAttachment[] | undefined
+  favorite?: boolean | undefined
 }
 
 export interface ChatHistoryMessage {
@@ -249,6 +250,8 @@ export interface MemoryEntry {
   updatedAt: number
   supersededBy?: string | undefined
   version: number
+  /** User explicitly marked this basic profile fact shareable across characters. */
+  shared?: boolean | undefined
 }
 
 export type MemoryWriteSource = 'manual' | 'extractor' | 'tool' | 'compactor' | 'system'
@@ -265,6 +268,7 @@ export interface MemoryInput {
   importance?: number | undefined
   stability?: number | undefined
   sensitivity?: MemorySensitivity | undefined
+  shared?: boolean | undefined
   needsConfirmation?: boolean | undefined
   sourceMessageIds?: string[] | undefined
   evidence?: string | undefined
