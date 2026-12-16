@@ -17,6 +17,7 @@ const configSchema = z.object({
   OPENAI_API_KEY: z.string().trim().optional(),
   OPENAI_BASE_URL: z.string().trim().url().default('https://api.openai.com/v1'),
   OPENAI_MODEL: z.string().trim().min(1).default('gpt-4o-mini'),
+  FALLBACK_MODEL: z.string().trim().optional().transform(value => value || undefined),
   // Which character card this process runs. Memory, relationship, life and
   // conversation rows are keyed by character id, so switching keeps the old
   // character's data intact and simply loads the other one.
@@ -98,6 +99,7 @@ export interface AppConfig {
   readonly openaiApiKey: string | undefined
   readonly openaiBaseUrl: string
   readonly openaiModel: string
+  readonly fallbackModel: string | undefined
   readonly enableMemoryTools: boolean
   readonly autoCompact: boolean
   readonly contextBudgetTokens: number
@@ -135,6 +137,7 @@ export function parseAppConfig(raw: Record<string, string | undefined>): AppConf
     openaiApiKey: value.OPENAI_API_KEY,
     openaiBaseUrl: value.OPENAI_BASE_URL,
     openaiModel: value.OPENAI_MODEL,
+    fallbackModel: value.FALLBACK_MODEL,
     enableMemoryTools: value.ENABLE_MEMORY_TOOLS,
     autoCompact: value.AUTO_COMPACT,
     contextBudgetTokens: value.CONTEXT_BUDGET_TOKENS,

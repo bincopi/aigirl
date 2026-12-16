@@ -45,11 +45,23 @@ export function formatMemoryIndex(entries: MemoryEntry[], tokenBudget = 400): st
   return text
 }
 
-export function formatCurrentTime(now = new Date()): string {
+export function validTimezone(value: string | undefined): string {
+  if (!value)
+    return 'Asia/Shanghai'
+  try {
+    new Intl.DateTimeFormat('zh-CN', { timeZone: value })
+    return value
+  }
+  catch {
+    return 'Asia/Shanghai'
+  }
+}
+
+export function formatCurrentTime(now = new Date(), timezone = 'Asia/Shanghai'): string {
   return new Intl.DateTimeFormat('zh-CN', {
     dateStyle: 'full',
     timeStyle: 'short',
-    timeZone: 'Asia/Shanghai',
+    timeZone: validTimezone(timezone),
   }).format(now)
 }
 
@@ -82,11 +94,11 @@ export function formatGapToNext(now: Date, nextStartAt: number | undefined): str
   return `离下一件事（${nextClock}）还有 ${minutes} 分钟，这段时间空着，做自己的事就好，不需要出门。`
 }
 
-export function formatTimeOfDay(now = new Date()): string {
+export function formatTimeOfDay(now = new Date(), timezone = 'Asia/Shanghai'): string {
   const hour = Number(new Intl.DateTimeFormat('zh-CN', {
     hour: '2-digit',
     hour12: false,
-    timeZone: 'Asia/Shanghai',
+    timeZone: validTimezone(timezone),
   }).formatToParts(now).find(part => part.type === 'hour')?.value ?? 0)
 
   if (hour >= 5 && hour < 8)
@@ -126,7 +138,7 @@ export function formatTimeGap(milliseconds: number): string {
   return `约 ${Math.floor(days / 7)} 周`
 }
 
-export function formatMessageTimestamp(createdAt: number): string {
+export function formatMessageTimestamp(createdAt: number, timezone = 'Asia/Shanghai'): string {
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric',
     day: 'numeric',
@@ -134,7 +146,7 @@ export function formatMessageTimestamp(createdAt: number): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-    timeZone: 'Asia/Shanghai',
+    timeZone: validTimezone(timezone),
   }).format(new Date(createdAt))
 }
 
@@ -170,16 +182,22 @@ export function buildSystemPrompt(input: {
    * an image she never received when the model has no vision.
    */
   hasAttachments?: boolean | undefined
+  userTimezone?: string | undefined
 }): string {
   const name = input.userName?.trim() || '你'
   const now = input.now ?? new Date()
+  const userTimezone = validTimezone(input.userTimezone)
+  const characterTimezone = validTimezone(input.character.timezone)
   const timeContext = [
-    `- 当前时间：${formatCurrentTime(now)}（${formatTimeOfDay(now)}）`,
+    `- 对方当前时间：${formatCurrentTime(now, userTimezone)}（${formatTimeOfDay(now, userTimezone)}，${userTimezone}）`,
+    ...(characterTimezone !== userTimezone
+      ? [`- 你所在时区当前时间：${formatCurrentTime(now, characterTimezone)}（${formatTimeOfDay(now, characterTimezone)}，${characterTimezone}）`]
+      : []),
   ]
 
   if (input.lastInteractionAt) {
     timeContext.push(
-      `- 上次聊天：${formatCurrentTime(new Date(input.lastInteractionAt))}（${formatTimeOfDay(new Date(input.lastInteractionAt))}）`,
+      `- 上次聊天：${formatCurrentTime(new Date(input.lastInteractionAt), userTimezone)}（${formatTimeOfDay(new Date(input.lastInteractionAt), userTimezone)}）`,
       `- 距离上次聊天：${formatTimeGap(input.elapsedMs ?? Math.max(0, now.getTime() - input.lastInteractionAt))}`,
     )
   }

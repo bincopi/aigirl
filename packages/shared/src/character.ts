@@ -75,6 +75,7 @@ export interface CharacterCard {
   lifeTemplate?: LifeTemplateSet
   /** Live2D model id bound to this character; user setting can override. */
   live2dModelId?: string
+  timezone?: string
 }
 
 const SYSTEM_PROMPT = `

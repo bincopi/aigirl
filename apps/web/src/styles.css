@@ -2697,3 +2697,35 @@ select:focus-visible {
   position: absolute; inset: 0; pointer-events: none;
   transition: background 2s ease;
 }
+
+.onboarding-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 45%);
+  z-index: 60;
+  padding: 16px;
+}
+.onboarding-card {
+  background: var(--surface, #fff);
+  color: inherit;
+  border-radius: 16px;
+  padding: 20px;
+  max-width: 420px;
+  width: 100%;
+  display: grid;
+  gap: 10px;
+}
+.onboarding-step { opacity: 0.6; font-size: 12px; margin: 0; }
+.onboarding-card h2 { margin: 0; font-size: 20px; }
+.character-pick {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}

@@ -281,13 +281,50 @@ const MIN_BODY_ONLY_HITS = 2
  */
 const BODY_ONLY_DISCOUNT = 0.8
 
+const QUERY_SYNONYMS: Record<string, string[]> = {
+  住哪: ['住在', '住址'],
+  我妈: ['妈妈'],
+  我爸: ['爸爸'],
+  学什: ['学习', '在学'],
+  叫什: ['叫', '名字'],
+  软件: ['autocad', 'rhino', '技能'],
+  工作: ['职业', '工程师'],
+  喝什: ['饮料', '茶'],
+  吃什: ['食物', '火锅'],
+  宠物: ['猫', '狗'],
+  手机: ['荣耀', 'iphone'],
+  音乐: ['周杰伦', '歌'],
+  旅行: ['大理', '旅游'],
+  睡眠: ['失眠', '睡觉'],
+  通勤: ['电动车', '地铁'],
+  称呼: ['名字', '叫'],
+  生日: ['出生'],
+  过敏: ['不能吃'],
+  辣度: ['微辣', '辣'],
+  游戏: ['棕尘埃'],
+}
+
+function expandQuery(queryText: string, query: Set<string>): Set<string> {
+  const expanded = new Set(query)
+  for (const [trigger, synonyms] of Object.entries(QUERY_SYNONYMS)) {
+    if (queryText.includes(trigger)) {
+      for (const synonym of synonyms) {
+        for (const token of tokenize(synonym))
+          expanded.add(token)
+      }
+    }
+  }
+  return expanded
+}
+
 function relevanceOf(
   queryText: string,
-  query: Set<string>,
+  rawQuery: Set<string>,
   memory: MemoryEntry,
 ): number {
-  if (query.size === 0)
+  if (rawQuery.size === 0)
     return 0
+  const query = expandQuery(queryText, rawQuery)
 
   const normalizedQuery = normalizeForPhrase(queryText)
   let tagScore = 0

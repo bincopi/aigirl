@@ -18,6 +18,7 @@ interface OpenAIRuntimeOptions {
   apiKey?: string | undefined
   baseURL: string
   defaultModel: string
+  fallbackModel?: string | undefined
   memoryStore: MemoryStore
   memoryToolsEnabled: boolean
   client?: OpenAI | undefined
@@ -124,6 +125,29 @@ export class OpenAICompatibleRuntime {
       : undefined)
   }
 
+  /** One-line vision summary so later turns can recall an image. */
+  async summarizeImage(dataUrl: string, model?: string): Promise<string | undefined> {
+    if (!this.client)
+      return undefined
+    try {
+      const response = await this.client.chat.completions.create({
+        model: model?.trim() || this.options.defaultModel,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: '用一两句话描述这张图片的内容，包括文字（OCR）和关键细节。只输出描述。' },
+            { type: 'image_url', image_url: { url: dataUrl } },
+          ],
+        }],
+        max_tokens: 200,
+      })
+      return response.choices[0]?.message?.content?.trim() || undefined
+    }
+    catch {
+      return undefined
+    }
+  }
+
   async *stream(input: StreamInput): AsyncIterable<ChatStreamEvent> {
     if (!this.client) {
       yield {
@@ -134,7 +158,8 @@ export class OpenAICompatibleRuntime {
       return
     }
 
-    const model = input.model?.trim() || this.options.defaultModel
+    let model = input.model?.trim() || this.options.defaultModel
+    let fallbackTried = false
     const sourceMessageIds = input.messages
       .filter(message => message.role === 'user' && message.id)
       .slice(-1)
@@ -236,6 +261,13 @@ export class OpenAICompatibleRuntime {
         }
         if (toolsAvailable && (status === 400 || status === 404)) {
           toolsAvailable = false
+          continue
+        }
+        if (!fallbackTried && !emittedAnything
+          && this.options.fallbackModel && this.options.fallbackModel !== model) {
+          fallbackTried = true
+          model = this.options.fallbackModel
+          round -= 1
           continue
         }
 

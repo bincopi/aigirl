@@ -59,6 +59,21 @@ CREATE TABLE IF NOT EXISTS backup_snapshots (
   envelope TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS custom_characters (
+  id TEXT PRIMARY KEY,
+  card_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attachment_summaries (
+  character_id TEXT NOT NULL,
+  attachment_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (character_id, attachment_id)
+);
+
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   character_id TEXT NOT NULL DEFAULT 'mai',
@@ -583,5 +598,23 @@ export function prepareDatabase(db: SqlDatabase): void {
     if (!columns.some(column => column.name === 'shared'))
       db.exec('ALTER TABLE memories ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
     db.exec('PRAGMA user_version = 14')
+  }
+  if (version < 15) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS custom_characters (
+        id TEXT PRIMARY KEY,
+        card_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS attachment_summaries (
+        character_id TEXT NOT NULL,
+        attachment_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (character_id, attachment_id)
+      );
+    `)
+    db.exec('PRAGMA user_version = 15')
   }
 }

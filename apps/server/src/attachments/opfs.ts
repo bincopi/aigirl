@@ -10,6 +10,8 @@ import {
 } from './core'
 
 import type { ChatAttachment } from '@aigirl/shared'
+
+import { extractDocumentText } from './documents'
 import type { AttachmentStoreLike, SavedAttachment } from './types'
 
 /**
@@ -102,11 +104,18 @@ export class OpfsAttachmentStore implements AttachmentStoreLike {
     )
   }
 
-  async loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined> {
+  async loadText(characterId: string, attachment: ChatAttachment, query = ''): Promise<string | undefined> {
     if (attachment.kind !== 'text')
       return undefined
     const loaded = await this.load(characterId, attachment.id)
-    return loaded ? loadTextFromBytes(loaded.attachment, loaded.bytes) : undefined
+    if (!loaded)
+      return undefined
+    const extracted = await extractDocumentText(
+      loaded.attachment.name,
+      loaded.attachment.mimeType,
+      loaded.bytes,
+    )
+    return loadTextFromBytes(loaded.attachment, loaded.bytes, extracted, query)
   }
 }
 

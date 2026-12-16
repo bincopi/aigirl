@@ -49,6 +49,8 @@ interface SettingsState {
   proactiveTypes: { followup: boolean, life: boolean, date: boolean }
   live2dModels: Record<string, string>
   sharedProfileEnabled: boolean
+  userTimezone: string
+  onboardingDone: boolean
   setAutoSpeak: (value: boolean) => void
   setVoiceURI: (value: string) => void
   setRate: (value: number) => void
@@ -73,6 +75,8 @@ interface SettingsState {
   }>) => void
   setLive2dModelFor: (characterId: string, value: string) => void
   setSharedProfileEnabled: (value: boolean) => void
+  setUserTimezone: (value: string) => void
+  setOnboardingDone: (value: boolean) => void
   reset: () => void
 }
 
@@ -99,6 +103,8 @@ const defaults = {
   proactiveTypes: { followup: true, life: true, date: true },
   live2dModels: {},
   sharedProfileEnabled: false,
+  userTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Shanghai',
+  onboardingDone: false,
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -131,6 +137,8 @@ export const useSettingsStore = create<SettingsState>()(
           : Object.fromEntries(Object.entries(state.live2dModels).filter(([id]) => id !== characterId)),
       })),
       setSharedProfileEnabled: value => set({ sharedProfileEnabled: value }),
+      setUserTimezone: value => set({ userTimezone: value }),
+      setOnboardingDone: value => set({ onboardingDone: value }),
       reset: () => set(defaults),
     }),
     {
@@ -159,6 +167,8 @@ export const useSettingsStore = create<SettingsState>()(
         proactiveTypes: state.proactiveTypes,
         live2dModels: state.live2dModels,
         sharedProfileEnabled: state.sharedProfileEnabled,
+        userTimezone: state.userTimezone,
+        onboardingDone: state.onboardingDone,
       }),
     },
   ),

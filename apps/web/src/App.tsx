@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { CharacterStage } from './components/CharacterStage'
 import { ChatPanel } from './components/ChatPanel'
+import { Onboarding } from './components/Onboarding'
 import { SettingsDrawer } from './components/SettingsDrawer'
 import type { SettingsTabId } from './components/SettingsDrawer'
 import { useChatStore } from './store/useChatStore'
@@ -60,6 +61,7 @@ export function App() {
         onSwitchCharacter={() => openSettings('character')}
       />
       <ChatPanel />
+      <Onboarding onOpenSettings={tab => openSettings(tab as SettingsTabId)} />
       {/* Inside the shell, not a fixed overlay: the settings drawer belongs to
        * the phone screen, and on a wide window it must not slide out over the
        * desk next to the card. */}

@@ -81,7 +81,7 @@ describe('SqliteMemoryStore', () => {
 
     prepareDatabase(database)
 
-    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 14 })
+    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 15 })
     const columns = database.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
     expect(columns.map(column => column.name)).toEqual(expect.arrayContaining(['evidence', 'pending_action', 'event_at', 'due_at', 'temporal_status']))
     expect(database.prepare(

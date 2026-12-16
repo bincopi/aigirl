@@ -97,11 +97,9 @@ export const useHealthStore = create<HealthState>((set, get) => ({
       })
       // The catalogue is only needed once the server answers; a failure here
       // must not turn a working chat into an error screen.
-      if (get().characters.length === 0) {
-        void fetchCharacters()
-          .then(list => set({ characters: list.characters }))
-          .catch(() => {})
-      }
+      void fetchCharacters()
+        .then(list => set({ characters: list.characters }))
+        .catch(() => {})
     }
     catch (error) {
       set({

@@ -50,6 +50,8 @@ const TABLES = [
   'life_threads',
   'life_share_queue',
   'conversation_contexts',
+  'custom_characters',
+  'attachment_summaries',
 ] as const
 
 export interface BackupAttachment {
@@ -244,6 +246,8 @@ const PRIMARY_KEYS: Partial<Record<TableName, string>> = {
   life_threads: 'id',
   life_share_queue: 'event_id',
   conversation_contexts: 'character_id',
+  custom_characters: 'id',
+  attachment_summaries: 'attachment_id',
 }
 
 /** How many incoming rows already exist locally, per table. Read-only. */

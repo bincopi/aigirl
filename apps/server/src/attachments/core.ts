@@ -1,5 +1,7 @@
 import type { ChatAttachment, ChatAttachmentKind } from '@aigirl/shared'
 
+import { relevantChunks } from './documents'
+
 /**
  * Rules for what may be uploaded and how it is classified.
  *
@@ -71,6 +73,10 @@ export function classifyAttachment(name: string, mimeType: string): ChatAttachme
     return 'image'
   if (mime.startsWith('text/') || TEXT_TYPES.has(mime) || TEXT_EXTENSIONS.has(extension))
     return 'text'
+  if (extension === 'pdf' || extension === 'docx'
+    || mime === 'application/pdf'
+    || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    return 'text'
   return 'file'
 }
 
@@ -93,13 +99,18 @@ export function attachmentMeta(id: string, input: { name: string, mimeType: stri
  * Returns undefined for images and binaries: the caller then only tells the
  * model the name instead of pretending the content was read.
  */
-export function loadTextFromBytes(attachment: ChatAttachment, bytes: Uint8Array): string | undefined {
+export function loadTextFromBytes(
+  attachment: ChatAttachment,
+  bytes: Uint8Array,
+  extracted?: string,
+  query = '',
+): string | undefined {
   if (attachment.kind !== 'text')
     return undefined
-  const text = new TextDecoder('utf-8').decode(bytes).replaceAll('\u0000', '')
+  const text = (extracted ?? new TextDecoder('utf-8').decode(bytes)).replaceAll('\u0000', '')
   if (text.length <= MAX_TEXT_CHARS)
     return text
-  return `${text.slice(0, MAX_TEXT_CHARS)}\n\n……（文件较长，后面 ${text.length - MAX_TEXT_CHARS} 个字符已省略）`
+  return relevantChunks(text, query, MAX_TEXT_CHARS)
 }
 
 /** Throws the store's own size errors; shared so both stores reject alike. */

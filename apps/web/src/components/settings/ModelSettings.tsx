@@ -9,6 +9,8 @@ import { PhoneModelSettings } from './PhoneModelSettings'
 import { isPhoneBuild } from '../../lib/phone-build'
 import { useSettingsStore } from '../../store/useSettingsStore'
 import { LIVE2D_MODELS, detectAvailableModels, findLive2DModel } from '../../lib/live2d-models'
+import { apiHeaders } from '../../lib/api-headers'
+import { resolveUrl } from '../../lib/server-base'
 import type { Live2DModelOption } from '../../lib/live2d-models'
 
 export function ModelSettings() {
@@ -30,6 +32,47 @@ export function ModelSettings() {
     live2dModels[character.id] ?? character.live2dModelId ?? globalLive2dModelId,
   )
   const [modelOptions, setModelOptions] = useState<readonly Live2DModelOption[]>(LIVE2D_MODELS)
+  const [profiles, setProfiles] = useState<Array<{ id: string, label: string, baseUrl: string, model: string }>>([])
+  const [testNote, setTestNote] = useState<string | null>(null)
+  const [testing, setTesting] = useState(false)
+
+  useEffect(() => {
+    void fetch(resolveUrl('/api/v1/model/profiles'), { headers: apiHeaders() })
+      .then(async response => response.ok ? await response.json() as { profiles: typeof profiles } : null)
+      .then(body => body && setProfiles(body.profiles))
+      .catch(() => undefined)
+  }, [])
+
+  const testConnection = async () => {
+    setTesting(true)
+    setTestNote(null)
+    try {
+      const response = await fetch(resolveUrl('/api/v1/model/test'), {
+        method: 'POST',
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ model: modelOverride.trim() || undefined }),
+      })
+      const body = await response.json() as {
+        ok: boolean
+        latencyMs: number
+        message: string
+        capabilities: { vision: boolean, tools: boolean, streaming: boolean, contextTokens: number }
+      }
+      const caps = body.capabilities
+      setTestNote(
+        `${body.message} 延迟 ${body.latencyMs}ms`
+        + ` · 视觉 ${caps.vision ? '支持' : '不支持'}`
+        + ` · 工具 ${caps.tools ? '支持' : '不支持'}`
+        + ` · 流式支持 · 上下文约 ${Math.round(caps.contextTokens / 1000)}k`,
+      )
+    }
+    catch (error) {
+      setTestNote(error instanceof Error ? error.message : '测试失败。')
+    }
+    finally {
+      setTesting(false)
+    }
+  }
   const configured = health?.capabilities.chat === true
 
   // Only list model folders that are actually on disk; the extra ones are
@@ -76,6 +119,32 @@ export function ModelSettings() {
         />
         <small>留空时使用 <code>.env</code> 里的 <code>OPENAI_MODEL</code>。</small>
       </label>
+
+      {profiles.length > 0 && (
+        <div className="model-cards">
+          {profiles.map(profile => (
+            <button
+              key={profile.id}
+              type="button"
+              className="model-card"
+              onClick={() => {
+                setModelOverride(profile.model)
+                setTestNote(`${profile.label}：把 OPENAI_BASE_URL 设为 ${profile.baseUrl}，模型已填入覆盖框。`)
+              }}
+            >
+              <span className="model-card-name">{profile.label}</span>
+              <span className="model-card-id">{profile.model}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="settings-actions">
+        <button type="button" className="outline-button" onClick={() => void testConnection()} disabled={testing}>
+          {testing ? '测试中…' : '测试连接与能力'}
+        </button>
+      </div>
+      {testNote && <div className="inline-banner">{testNote}</div>}
 
       <label className="field">
         <span>她怎么称呼你</span>

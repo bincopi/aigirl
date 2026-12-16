@@ -58,6 +58,7 @@ async function preparePromptMessages(input: {
   latestUserIndex: number
   characterId: string
   store: AttachmentStoreLike
+  imageSummaries?: Map<string, string> | undefined
 }): Promise<{
   promptMessages: Array<{
     id: string
@@ -100,13 +101,16 @@ async function preparePromptMessages(input: {
         }
       }
       if (attachment.kind === 'text' && isLatest) {
-        const text = await input.store.loadText(input.characterId, attachment)
+        const text = await input.store.loadText(input.characterId, attachment, message.content)
         if (text !== undefined) {
           parts.push(`以下是文件「${attachment.name}」的内容：\n${text}\n（文件结束）`)
           continue
         }
       }
-      parts.push(attachmentLabel(attachment))
+      const summary = input.imageSummaries?.get(attachment.id)
+      parts.push(summary
+        ? `[图片「${attachment.name}」内容：${summary}]`
+        : attachmentLabel(attachment))
     }
 
     promptMessages.push({
@@ -134,6 +138,7 @@ export function createChatRoute() {
     }
 
     const runtime = c.get('runtime')
+    const userTimezone = c.req.header('x-user-timezone') || undefined
     const { config, character, memoryStore, lifeEngine, conversationStore, relationshipStore } = runtime
 
     const storedMessages = hydrateStoredMessages(parsed.data.messages)
@@ -288,6 +293,7 @@ export function createChatRoute() {
       shareContext,
       gapContext,
       hasAttachments: latestHasAttachments,
+      userTimezone,
     })
     // System prompt and framing only. History messages are counted by the
     // compactor from the same payload it decides to cut, so passing a total
@@ -302,11 +308,21 @@ export function createChatRoute() {
       autoCompact,
     })
 
+    const imageSummaries = new Map<string, string>()
+    try {
+      const rows = runtime.database.prepare(
+        'SELECT attachment_id, summary FROM attachment_summaries WHERE character_id = ?',
+      ).all(character.id) as Array<{ attachment_id: string, summary: string }>
+      for (const row of rows)
+        imageSummaries.set(row.attachment_id, row.summary)
+    }
+    catch { /* summaries are optional */ }
     const prepared = await preparePromptMessages({
       messages: storedMessages,
       latestUserIndex,
       characterId: character.id,
       store: runtime.attachmentStore,
+      imageSummaries,
     })
     const promptByIndex = new Map(prepared.promptMessages.map((message, index) => [index, message]))
     const buildTimedMessages = (indexes: number[]) => indexes.map((index) => {
@@ -314,7 +330,7 @@ export function createChatRoute() {
       return {
         ...message,
         content: message.createdAt
-          ? `[${formatMessageTimestamp(message.createdAt)}] ${message.content}`
+          ? `[${formatMessageTimestamp(message.createdAt, userTimezone)}] ${message.content}`
           : message.content,
       }
     })
@@ -409,6 +425,7 @@ export function createChatRoute() {
           stickerStyle: character.stickerStyle,
           memories,
           memoryTokenBudget: config.memoryTokenBudget,
+          userTimezone,
           summary: context?.summary,
           userName: parsed.data.userName,
           now,
@@ -513,6 +530,21 @@ export function createChatRoute() {
           }
 
           if (latestUser) {
+            for (const [attachmentId, dataUrl] of prepared.images) {
+              if (imageSummaries.has(attachmentId))
+                continue
+              void runtime.runtime.summarizeImage(dataUrl, parsed.data.model)
+                .then((summary) => {
+                  if (!summary)
+                    return
+                  runtime.database.prepare(`
+                    INSERT INTO attachment_summaries (character_id, attachment_id, summary, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(character_id, attachment_id) DO UPDATE SET summary = excluded.summary
+                  `).run(character.id, attachmentId, summary.slice(0, 500), Date.now())
+                })
+                .catch(() => undefined)
+            }
             void memoryExtractor.extract({
               userMessage: {
                 id: latestUser.id,
