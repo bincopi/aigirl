@@ -11,6 +11,7 @@ import { MemoryExtractor } from './extractor'
 import { SqliteMemoryStore } from './sqlite-store'
 import { SqliteRelationshipStore } from '../relationship/sqlite-store'
 import { SqliteMemoryExtractionJobStore } from './extraction-jobs'
+import { ModelUsageStore } from '../usage'
 
 const temporaryDirectories: string[] = []
 const databases: DatabaseSync[] = []
@@ -671,4 +672,69 @@ describe('shouldExtract', () => {
     })
   })
 
+})
+
+describe('batched extraction and usage', () => {
+  it('waits for a batch, then uses one model call for several turns', async () => {
+    const { database, store } = await createDbStore()
+    let calls = 0
+    const client = {
+      chat: { completions: { create: async () => {
+        calls += 1
+        return {
+          choices: [{ message: { content: JSON.stringify({
+            results: [0, 1, 2].map(index => ({
+              index,
+              memories: [{
+                action: 'create',
+                evidence: `第${index}轮的事实内容足够长`,
+                type: 'preference',
+                description: ['喜欢乌龙茶','周末去爬山','正在学吉他'][index],
+                body: ['用户喜欢无糖乌龙茶。','用户周末喜欢去爬山。','用户正在学习弹吉他。'][index],
+                confidence: 0.9,
+                needsConfirmation: false,
+              }],
+              relationship: { affinityDelta: 0, reason: '' },
+            })),
+          }) } }],
+          usage: { prompt_tokens: 900, completion_tokens: 120, total_tokens: 1020 },
+        }
+      } } },
+    } as unknown as OpenAI
+    const usageStore = new ModelUsageStore(database, 'mai')
+    const extractor = new MemoryExtractor({
+      client,
+      model: 'cheap-model',
+      memoryStore: store,
+      enabled: true,
+      maxCandidates: 3,
+      characterId: 'mai',
+      database,
+      batchSize: 3,
+      idleMs: 60_000,
+      usageStore,
+    })
+    for (let index = 0; index < 2; index += 1) {
+      await extractor.extract({
+        userMessage: { id: `u-batch-${index}`, content: `第${index}轮的事实内容足够长，值得保留。` },
+        assistantMessage: { id: `a-batch-${index}`, content: '好的。' },
+      })
+    }
+    expect(calls).toBe(0)
+    await extractor.extract({
+      userMessage: { id: 'u-batch-2', content: '第2轮的事实内容足够长，值得保留。' },
+      assistantMessage: { id: 'a-batch-2', content: '好的。' },
+    })
+    expect(calls).toBe(1)
+    expect(await store.list({ status: 'all', limit: 20 })).toHaveLength(3)
+    const usage = usageStore.summary(30)
+    expect(usage[0]).toMatchObject({
+      kind: 'extraction',
+      model: 'cheap-model',
+      calls: 1,
+      promptTokens: 900,
+      totalTokens: 1020,
+    })
+    extractor.close()
+  })
 })

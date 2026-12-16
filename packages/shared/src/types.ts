@@ -293,27 +293,37 @@ export interface MemoryListOptions {
   status?: MemoryStatus | 'all' | MemoryStatus[]
   types?: MemoryType[]
   limit?: number
+  offset?: number | undefined
+  /** Full-text query over description/body/tags/evidence. */
+  query?: string | undefined
   /** Reference time for lazy temporal-status transitions. */
   now?: number | undefined
 }
 
 export interface MemorySearchQuery {
   text?: string
+  /** Recent conversation context, weighted below the latest message. */
+  contextText?: string | undefined
   types?: MemoryType[]
   levels?: number[]
   limit?: number
   now?: number
-  /** Internal lookups (extraction/conflict checks) must not reinforce memories. */
+  /** Search itself never reinforces; only actual reads/use do. */
   reinforce?: boolean | undefined
   /** Include done/cancelled/expired temporal memories at full weight. */
   includeTemporalHistory?: boolean | undefined
+  /** Explicit memory search may surface weak FTS matches chat recall rejects. */
+  includeWeakMatches?: boolean | undefined
 }
+
+export type MemoryRecallLayer = 'core' | 'followup' | 'topic' | 'experience'
 
 export interface ScoredMemory {
   memory: MemoryEntry
   score: number
   relevance: number
   freshness: number
+  layer?: MemoryRecallLayer | undefined
 }
 
 export interface MemorySourceContext {

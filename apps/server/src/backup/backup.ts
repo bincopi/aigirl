@@ -226,6 +226,10 @@ export async function importBackup(db: SqlDatabase, envelope: BackupEnvelope, kn
   try {
     for (const table of [...TABLES].reverse())
       db.exec(`DELETE FROM ${table}`)
+    // Derived/local-only tables: FTS rebuilds from memories on next search,
+    // usage stats belong to this device and do not travel in backups.
+    db.exec('DELETE FROM memories_fts')
+    db.exec('DELETE FROM model_usage')
 
     for (const table of TABLES) {
       const incoming = envelope.tables[table]

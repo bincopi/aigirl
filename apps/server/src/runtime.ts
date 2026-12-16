@@ -11,6 +11,7 @@ import { MemoryExtractor } from './memory/extractor'
 import { SqliteMemoryStore } from './memory/sqlite-store'
 import { SqliteRelationshipStore } from './relationship/sqlite-store'
 import { SpeechService } from './speech/service'
+import { ModelUsageStore } from './usage'
 
 import type { Context } from 'hono'
 
@@ -47,6 +48,7 @@ export interface CharacterRuntime {
   speech: SpeechService
   runtime: OpenAICompatibleRuntime
   compactor: ContextCompactorLike
+  usageStore: ModelUsageStore
 }
 
 /** Per-request bundle the routes read. */
@@ -224,15 +226,19 @@ export class CharacterHub implements CharacterHubLike {
       character.lifeTemplate
         ?? (character.lifePreset ? this.lifePresets[character.lifePreset] : undefined),
     )
+    const usageStore = new ModelUsageStore(this.database, character.id)
     const memoryExtractor = new MemoryExtractor({
       ...(this.client ? { client: this.client } : {}),
       model: config.memoryExtractionModel || config.openaiModel,
       memoryStore,
       enabled: config.memoryExtractionEnabled,
       maxCandidates: config.memoryExtractionMaxCandidates,
+      batchSize: config.memoryExtractionBatchSize,
+      idleMs: config.memoryExtractionIdleMs,
       relationshipStore,
       characterId: character.id,
       database: this.database,
+      usageStore,
     })
     // Resume extraction jobs a previous process left pending/running.
     memoryExtractor.start()
@@ -251,6 +257,7 @@ export class CharacterHub implements CharacterHubLike {
       memoryStore,
       memoryToolsEnabled: config.enableMemoryTools,
       baseURL: config.openaiBaseUrl,
+      usageStore,
     })
     const compactor = new OpenAIContextCompactor({
       ...(this.client ? { client: this.client } : {}),
@@ -262,6 +269,7 @@ export class CharacterHub implements CharacterHubLike {
       targetTokens: config.contextTargetTokens,
       keepRecentMessages: config.keepRecentMessages,
       summaryMaxTokens: config.summaryMaxTokens,
+      usageStore,
     })
 
     return {
@@ -273,6 +281,7 @@ export class CharacterHub implements CharacterHubLike {
       speech,
       runtime,
       compactor,
+      usageStore,
     }
   }
 }

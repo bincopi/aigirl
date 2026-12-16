@@ -32,7 +32,9 @@ describe('buildSystemPrompt', () => {
     })
 
     expect(prompt).toContain('阿朝')
-    expect(prompt).toContain('mem-1')
+    expect(prompt).toContain('- m1 ')
+    expect(prompt).not.toContain('mem-1')
+    expect(prompt).toContain('m1 正文')
     expect(prompt).toContain('无糖乌龙茶')
     expect(prompt).toContain('2026')
   })
@@ -284,5 +286,34 @@ describe('relationship history in the prompt', () => {  it('renders recent shift
     expect(prompt).toContain('因为用户分享了重要情绪')
     // No raw numbers anywhere in the relationship block.
     expect(prompt).not.toContain('57/100')
+  })
+})
+
+describe('memory token budget', () => {
+  it('caps index and injected bodies within budget', async () => {
+    const { formatMemoryIndex } = await import('./prompt')
+    const { estimateTokens } = await import('@aigirl/shared')
+    const entries = Array.from({ length: 8 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      type: 'preference' as const,
+      level: 2 as const,
+      description: '很长的记忆描述'.repeat(20),
+      body: '很长的记忆正文'.repeat(60),
+      tags: [],
+      status: 'active' as const,
+      confidence: 0.9,
+      importance: 0.7,
+      stability: 180,
+      sensitivity: 'normal' as const,
+      needsConfirmation: false,
+      sourceMessageIds: [],
+      accessCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+      version: 1,
+    }))
+    const text = formatMemoryIndex(entries, 400)
+    expect(estimateTokens(text)).toBeLessThanOrEqual(400)
+    expect(text).not.toContain('00000000-0000')
   })
 })

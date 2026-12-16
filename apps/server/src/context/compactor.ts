@@ -25,6 +25,8 @@ import {
   parseSummaryPayload,
 } from './summary'
 import { parseChineseTemporal } from '../memory/temporal'
+import { usageFromProvider } from '../usage'
+import type { ModelUsageStore } from '../usage'
 
 export interface ContextCompactionInput {
   messages: ChatHistoryMessage[]
@@ -60,6 +62,7 @@ interface ContextCompactorOptions {
   targetTokens: number
   keepRecentMessages: number
   summaryMaxTokens: number
+  usageStore?: ModelUsageStore | undefined
 }
 
 interface KeyedMessage extends ChatHistoryMessage {
@@ -290,6 +293,11 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       stream: false,
     })
 
+    this.options.usageStore?.record({
+      kind: 'compaction',
+      model: this.options.summaryModel || this.options.defaultModel,
+      ...usageFromProvider(completion.usage),
+    })
     const content = completion.choices[0]?.message?.content
     if (typeof content !== 'string' || !content.trim())
       return undefined
@@ -303,6 +311,7 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       body: string
       type?: 'identity' | 'preference' | 'event' | 'relationship' | 'boundary' | 'promise' | 'profile' | 'state' | 'other'
       temporalExpression?: string | null | undefined
+      tags?: string[] | undefined
     }>,
     sourceMessageIds: string[],
     referenceTime = Date.now(),
@@ -348,6 +357,11 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
           sensitivity: isLifeSensitiveFact(`${description}\n${body}`) ? 'sensitive' : 'normal',
           needsConfirmation: true,
           sourceMessageIds,
+          tags: [...new Set([
+            ...(fact.tags ?? []),
+            type,
+            ...(temporal?.temporalExpression ? [temporal.temporalExpression] : []),
+          ])].slice(0, 8),
           ...(temporal?.validFrom ? { validFrom: temporal.validFrom } : {}),
           ...(temporal?.validUntil ? { validUntil: temporal.validUntil } : {}),
           ...(temporal?.eventAt ? { eventAt: temporal.eventAt } : {}),

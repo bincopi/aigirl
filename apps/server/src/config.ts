@@ -29,11 +29,16 @@ const configSchema = z.object({
   CONTEXT_BUDGET_TOKENS: z.coerce.number().int().min(1000).max(200000).default(12000),
   CONTEXT_TARGET_TOKENS: z.coerce.number().int().min(500).max(100000).default(7000),
   KEEP_RECENT_MESSAGES: z.coerce.number().int().min(2).max(80).default(24),
-  SUMMARY_MAX_TOKENS: z.coerce.number().int().min(100).max(4000).default(600),
+  SUMMARY_MAX_TOKENS: z.coerce.number().int().min(100).max(4000).default(450),
   SUMMARY_MODEL: z.string().trim().optional(),
   MEMORY_EXTRACTION_ENABLED: z.string().trim().default('true').transform(value => value !== 'false'),
   MEMORY_EXTRACTION_MODEL: z.string().trim().optional(),
   MEMORY_EXTRACTION_MAX_CANDIDATES: z.coerce.number().int().min(1).max(3).default(3),
+  // Batch extraction: one model call per N turns (or after idle), instead of
+  // a second call on every turn. Explicit “记住” still flushes immediately.
+  MEMORY_EXTRACTION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
+  MEMORY_EXTRACTION_IDLE_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+  MEMORY_TOKEN_BUDGET: z.coerce.number().int().min(100).max(4000).default(400),
 
   /*
    * Speech synthesis.
@@ -103,6 +108,9 @@ export interface AppConfig {
   readonly memoryExtractionEnabled: boolean
   readonly memoryExtractionModel: string | undefined
   readonly memoryExtractionMaxCandidates: number
+  readonly memoryExtractionBatchSize: number
+  readonly memoryExtractionIdleMs: number
+  readonly memoryTokenBudget: number
   readonly characterId: string
   readonly accessToken: string | undefined
   readonly ttsProvider: 'auto' | 'edge' | 'azure' | 'http'
@@ -137,6 +145,9 @@ export function parseAppConfig(raw: Record<string, string | undefined>): AppConf
     memoryExtractionEnabled: value.MEMORY_EXTRACTION_ENABLED,
     memoryExtractionModel: value.MEMORY_EXTRACTION_MODEL,
     memoryExtractionMaxCandidates: value.MEMORY_EXTRACTION_MAX_CANDIDATES,
+    memoryExtractionBatchSize: value.MEMORY_EXTRACTION_BATCH_SIZE,
+    memoryExtractionIdleMs: value.MEMORY_EXTRACTION_IDLE_MS,
+    memoryTokenBudget: value.MEMORY_TOKEN_BUDGET,
     characterId: value.CHARACTER_ID,
     accessToken: value.ACCESS_TOKEN,
     ttsProvider: value.TTS_PROVIDER,

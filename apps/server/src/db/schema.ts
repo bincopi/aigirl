@@ -77,6 +77,33 @@ CREATE INDEX IF NOT EXISTS idx_memories_type_level
 CREATE INDEX IF NOT EXISTS idx_memories_temporal
   ON memories(character_id, temporal_status, due_at, event_at);
 
+-- Full-text index over CJK bigrams + Latin words (see memory/search-text.ts).
+-- Derived data only: it can always be rebuilt from memories.
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  memory_id UNINDEXED,
+  character_id UNINDEXED,
+  search_text
+);
+
+-- Actual provider usage per model call kind, so token cost is measured
+-- rather than estimated. No message content is stored here.
+CREATE TABLE IF NOT EXISTS model_usage (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_tokens INTEGER,
+  completion_tokens INTEGER,
+  total_tokens INTEGER,
+  cached_tokens INTEGER,
+  estimated_input_tokens INTEGER,
+  tool_rounds INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_usage_character
+  ON model_usage(character_id, created_at);
+
 -- Fingerprints of memories the user forgot or rejected. The plaintext is
 -- deleted; these hashes only stop the same fact being learned again.
 CREATE TABLE IF NOT EXISTS memory_suppressions (
@@ -471,5 +498,30 @@ export function prepareDatabase(db: SqlDatabase): void {
         AND valid_until IS NOT NULL;
     `)
     db.exec('PRAGMA user_version = 11')
+  }
+  if (version < 12) {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        memory_id UNINDEXED,
+        character_id UNINDEXED,
+        search_text
+      );
+      CREATE TABLE IF NOT EXISTS model_usage (
+        id TEXT PRIMARY KEY,
+        character_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt_tokens INTEGER,
+        completion_tokens INTEGER,
+        total_tokens INTEGER,
+        cached_tokens INTEGER,
+        estimated_input_tokens INTEGER,
+        tool_rounds INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_model_usage_character
+        ON model_usage(character_id, created_at);
+    `)
+    db.exec('PRAGMA user_version = 12')
   }
 }

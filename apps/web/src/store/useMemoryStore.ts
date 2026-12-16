@@ -8,16 +8,19 @@ import {
   correctMemory,
   createMemory,
   deleteMemory,
-  fetchMemory,
+  fetchMemoryPage,
   rejectMemory,
   setMemoryTemporalStatus,
 } from '../lib/api'
 
 interface MemoryState {
   entries: MemoryEntry[]
+  total: number
+  query: string
   loading: boolean
   error: string | null
-  load: () => Promise<void>
+  load: (query?: string) => Promise<void>
+  loadMore: () => Promise<void>
   create: (input: MemoryInput) => Promise<void>
   confirm: (id: string) => Promise<void>
   reject: (id: string) => Promise<void>
@@ -35,19 +38,43 @@ interface MemoryState {
   clear: () => Promise<void>
 }
 
-export const useMemoryStore = create<MemoryState>((set) => ({
+export const useMemoryStore = create<MemoryState>((set, get) => ({
   entries: [],
+  total: 0,
+  query: '',
   loading: false,
   error: null,
-  async load() {
-    set({ loading: true, error: null })
+  async load(query = '') {
+    set({ loading: true, error: null, query })
     try {
-      set({ entries: await fetchMemory(), loading: false })
+      const page = await fetchMemoryPage({ limit: 200, offset: 0, query })
+      set({ entries: page.entries, total: page.total, loading: false })
     }
     catch (error) {
       set({
         loading: false,
         error: error instanceof Error ? error.message : '加载记忆失败。',
+      })
+    }
+  },
+  async loadMore() {
+    const { entries, total, query, loading } = get()
+    if (loading || entries.length >= total)
+      return
+    set({ loading: true, error: null })
+    try {
+      const page = await fetchMemoryPage({ limit: 200, offset: entries.length, query })
+      const known = new Set(entries.map(entry => entry.id))
+      set({
+        entries: [...entries, ...page.entries.filter(entry => !known.has(entry.id))],
+        total: page.total,
+        loading: false,
+      })
+    }
+    catch (error) {
+      set({
+        loading: false,
+        error: error instanceof Error ? error.message : '加载更多记忆失败。',
       })
     }
   },
@@ -129,7 +156,7 @@ export const useMemoryStore = create<MemoryState>((set) => ({
     set({ error: null })
     try {
       await correctMemory(id, input)
-      set({ entries: await fetchMemory() })
+      await get().load(get().query)
     }
     catch (error) {
       const message = error instanceof Error ? error.message : '纠正记忆失败。'
@@ -169,7 +196,7 @@ export const useMemoryStore = create<MemoryState>((set) => ({
     set({ error: null })
     try {
       await clearMemory()
-      set({ entries: [] })
+      set({ entries: [], total: 0 })
     }
     catch (error) {
       const message = error instanceof Error ? error.message : '清空记忆失败。'

@@ -144,9 +144,29 @@ export function fetchRelationship(): Promise<RelationshipSnapshot> {
   return getJson<RelationshipSnapshot>('/api/v1/relationship')
 }
 
+export interface MemoryPage {
+  entries: MemoryEntry[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export async function fetchMemoryPage(options: {
+  limit?: number
+  offset?: number
+  query?: string
+} = {}): Promise<MemoryPage> {
+  const params = new URLSearchParams({
+    limit: String(options.limit ?? 200),
+    offset: String(options.offset ?? 0),
+  })
+  if (options.query?.trim())
+    params.set('q', options.query.trim())
+  return await getJson<MemoryPage>(`/api/v1/memory?${params.toString()}`)
+}
+
 export async function fetchMemory(): Promise<MemoryEntry[]> {
-  const body = await getJson<{ entries: MemoryEntry[] }>('/api/v1/memory')
-  return body.entries
+  return (await fetchMemoryPage()).entries
 }
 
 export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
@@ -177,6 +197,23 @@ export async function clearMemory(): Promise<void> {
   })
   if (!response.ok)
     throw new Error(await readError(response))
+}
+
+export interface ModelUsageSummary {
+  kind: string
+  model: string
+  calls: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cachedTokens: number
+  estimatedInputTokens: number
+  toolRounds: number
+}
+
+export async function fetchModelUsage(days = 30): Promise<ModelUsageSummary[]> {
+  const body = await getJson<{ usage: ModelUsageSummary[] }>(`/api/v1/memory/usage?days=${days}`)
+  return body.usage
 }
 
 export async function fetchMemoryStats(): Promise<MemoryStats> {

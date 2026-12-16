@@ -96,6 +96,8 @@ export interface MemoryStore {
   followUps(now?: number, limit?: number): Promise<MemoryEntry[]>
   /** Apply due temporal transitions; returns how many memories changed. */
   refreshTemporalStatuses(now?: number): Promise<number>
+  /** Reinforce only memories that were actually read or injected as used. */
+  reinforce(ids: string[], now?: number): Promise<void>
 }
 
 export interface ConversationStore {

@@ -5,6 +5,7 @@ import type {
   MemoryInput,
   MemoryListOptions,
   MemoryPendingAction,
+  MemoryRecallLayer,
   MemorySearchQuery,
   MemoryStats,
   MemoryRecurrence,
@@ -30,6 +31,7 @@ import {
 } from './policy'
 
 import type { MemorySuppression } from './policy'
+import { memoryFtsQuery, memorySearchText } from './search-text'
 import { addRecurrence, DEFAULT_MEMORY_TIMEZONE, isValidTimezone } from './temporal'
 
 interface MemoryRow {
@@ -473,15 +475,74 @@ export class SqliteMemoryStore implements MemoryStore {
       values.push(...options.types)
     }
 
-    values.push(options.limit ?? 500)
+    const ftsQuery = options.query ? memoryFtsQuery(options.query) : undefined
+    if (options.query && ftsQuery) {
+      this.ensureFtsSync()
+      const rows = this.db.prepare(`
+        SELECT memories.*
+        FROM memories_fts
+        JOIN memories ON memories.id = memories_fts.memory_id
+        WHERE memories_fts MATCH ?
+          AND memories.character_id = ?
+          AND memories.status IN (${statuses.map(() => '?').join(',')})
+          ${options.types?.length ? `AND memories.type IN (${options.types.map(() => '?').join(',')})` : ''}
+        ORDER BY bm25(memories_fts), memories.updated_at DESC
+        LIMIT ? OFFSET ?
+      `).all(
+        ftsQuery,
+        this.characterId,
+        ...statuses,
+        ...(options.types ?? []),
+        options.limit ?? 500,
+        options.offset ?? 0,
+      ) as unknown as MemoryRow[]
+      return rows.map(rowToMemory)
+    }
+    if (options.query && !ftsQuery)
+      return []
+
+    values.push(options.limit ?? 500, options.offset ?? 0)
     const rows = this.db.prepare(`
       SELECT * FROM memories
       WHERE ${clauses.join(' AND ')}
       ORDER BY updated_at DESC
-      LIMIT ?
+      LIMIT ? OFFSET ?
     `).all(...values) as unknown as MemoryRow[]
 
     return rows.map(rowToMemory)
+  }
+
+  async count(options: MemoryListOptions = {}): Promise<number> {
+    await this.readyPromise
+    const statuses = options.status === undefined
+      ? ['active']
+      : options.status === 'all'
+        ? ['candidate', 'active', 'superseded', 'corrected']
+        : Array.isArray(options.status)
+          ? options.status
+          : [options.status]
+    const ftsQuery = options.query ? memoryFtsQuery(options.query) : undefined
+    if (options.query && !ftsQuery)
+      return 0
+    if (ftsQuery) {
+      this.ensureFtsSync()
+      const row = this.db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM memories_fts
+        JOIN memories ON memories.id = memories_fts.memory_id
+        WHERE memories_fts MATCH ?
+          AND memories.character_id = ?
+          AND memories.status IN (${statuses.map(() => '?').join(',')})
+          ${options.types?.length ? `AND memories.type IN (${options.types.map(() => '?').join(',')})` : ''}
+      `).get(ftsQuery, this.characterId, ...statuses, ...(options.types ?? [])) as { count?: number } | undefined
+      return Number(row?.count ?? 0)
+    }
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS count FROM memories
+      WHERE character_id = ? AND status IN (${statuses.map(() => '?').join(',')})
+      ${options.types?.length ? `AND type IN (${options.types.map(() => '?').join(',')})` : ''}
+    `).get(this.characterId, ...statuses, ...(options.types ?? [])) as { count?: number } | undefined
+    return Number(row?.count ?? 0)
   }
 
   async read(id: string): Promise<MemoryEntry | undefined> {
@@ -685,6 +746,7 @@ export class SqliteMemoryStore implements MemoryStore {
         entry.version,
       )
 
+      this.indexMemory(entry)
       if (!existing)
         this.saveVersion(entry, 'create')
 
@@ -695,18 +757,74 @@ export class SqliteMemoryStore implements MemoryStore {
   async search(query: MemorySearchQuery): Promise<ScoredMemory[]> {
     await this.readyPromise
     const now = query.now ?? Date.now()
+    this.refreshTemporalStatusesNow(now)
     const queryText = query.text ?? ''
+    const contextText = query.contextText ?? ''
     const queryTokens = tokenize(queryText)
-    const memories = (await this.list({
-      status: 'active',
-      ...(query.types ? { types: query.types } : {}),
-      limit: 500,
-      now,
-    })).filter(memory => {
+    const contextTokens = tokenize(contextText)
+    const limit = Math.max(1, Math.min(50, query.limit ?? 8))
+
+    // Candidate pool is layered, not "latest 500": FTS topic matches, core
+    // facts, open follow-ups, and a recent window. An old core memory stays
+    // reachable after thousands of newer ones.
+    const pool = new Map<string, MemoryEntry>()
+    const addRows = (rows: MemoryRow[]) => {
+      for (const row of rows)
+        pool.set(row.id, rowToMemory(row))
+    }
+    const typeClause = query.types?.length
+      ? `AND type IN (${query.types.map(() => '?').join(',')})`
+      : ''
+    const typeValues = query.types ?? []
+
+    const ftsQuery = memoryFtsQuery(`${queryText}\n${contextText}`)
+    const ftsMatchedIds = new Set<string>()
+    if (ftsQuery && this.ftsAvailable()) {
+      this.ensureFtsSync()
+      const ftsRows = this.db.prepare(`
+        SELECT memories.*
+        FROM memories_fts
+        JOIN memories ON memories.id = memories_fts.memory_id
+        WHERE memories_fts MATCH ?
+          AND memories.character_id = ?
+          AND memories.status = 'active'
+          ${typeClause.replaceAll('type', 'memories.type')}
+        ORDER BY bm25(memories_fts)
+        LIMIT 200
+      `).all(ftsQuery, this.characterId, ...typeValues) as unknown as MemoryRow[]
+      for (const row of ftsRows)
+        ftsMatchedIds.add(row.id)
+      addRows(ftsRows)
+    }
+    // Core layer.
+    addRows(this.db.prepare(`
+      SELECT * FROM memories
+      WHERE character_id = ? AND status = 'active' ${typeClause}
+        AND (level >= 3 OR type IN ('boundary', 'identity', 'profile'))
+      ORDER BY importance DESC, updated_at DESC
+      LIMIT 60
+    `).all(this.characterId, ...typeValues) as unknown as MemoryRow[])
+    // Follow-up layer.
+    addRows(this.db.prepare(`
+      SELECT * FROM memories
+      WHERE character_id = ? AND status = 'active' ${typeClause}
+        AND temporal_status = 'scheduled'
+        AND COALESCE(due_at, event_at) IS NOT NULL
+        AND COALESCE(due_at, event_at) <= ?
+      ORDER BY COALESCE(due_at, event_at) ASC
+      LIMIT 40
+    `).all(this.characterId, ...typeValues, now + 7 * 86_400_000) as unknown as MemoryRow[])
+    // Recent layer.
+    addRows(this.db.prepare(`
+      SELECT * FROM memories
+      WHERE character_id = ? AND status = 'active' ${typeClause}
+      ORDER BY updated_at DESC
+      LIMIT 100
+    `).all(this.characterId, ...typeValues) as unknown as MemoryRow[])
+
+    const memories = [...pool.values()].filter((memory) => {
       if (query.levels && !query.levels.includes(memory.level))
         return false
-      // An expired current state/promise should not be presented as current.
-      // Done events are history and stay searchable by relevance.
       if (!query.includeTemporalHistory
         && memory.temporalStatus === 'expired'
         && memory.type !== 'event')
@@ -718,7 +836,15 @@ export class SqliteMemoryStore implements MemoryStore {
     })
 
     const scored = memories.map((memory) => {
-      const relevance = relevanceOf(queryText, queryTokens, memory)
+      const latestRelevance = relevanceOf(queryText, queryTokens, memory)
+      const contextRelevance = contextText
+        ? relevanceOf(contextText, contextTokens, memory)
+        : 0
+      // 指代型问题（“那件事后来呢”）靠上下文，最新消息仍占主导。
+      const relevance = Math.min(1, Math.max(
+        latestRelevance * 0.75 + contextRelevance * 0.45,
+        query.includeWeakMatches && ftsMatchedIds.has(memory.id) ? 0.2 : 0,
+      ))
       const freshness = freshnessOf(memory, now)
       const levelWeight = [0.05, 0.15, 0.3, 0.5][memory.level] ?? 0.3
       const score = relevance * 0.45
@@ -728,33 +854,57 @@ export class SqliteMemoryStore implements MemoryStore {
         + levelWeight * 0.1
         + typeBoost(memory)
         + temporalBoost(memory, now, query.includeTemporalHistory)
+      const layer: MemoryRecallLayer = isOpenPromise(memory)
+        && memory.temporalStatus === 'scheduled'
+        && (memory.dueAt ?? memory.eventAt ?? Infinity) <= now + 7 * 86_400_000
+        ? 'followup'
+        : relevance > 0 && (memory.type === 'event' || memory.type === 'relationship')
+          ? 'experience'
+          : relevance > 0
+            ? 'topic'
+            : 'core'
+      return { memory, score, relevance, freshness, layer }
+    }).sort((left, right) => right.score - left.score)
 
-      return { memory, score, relevance, freshness }
-    })
-      .filter(item => (
-        queryTokens.size === 0
-        || item.relevance > 0
-        || item.memory.level >= 3
-        || item.memory.type === 'boundary'
-        || isOpenPromise(item.memory)
-      ))
-      .sort((left, right) => right.score - left.score)
-      .slice(0, query.limit ?? 8)
-
-    for (const item of scored) {
-      if (query.reinforce === false || !shouldReinforce(item.memory, item.relevance))
-        continue
-      const cap = stabilityCap(item.memory.type)
-      this.db.prepare(`
-        UPDATE memories
-        SET last_accessed_at = ?,
-            access_count = access_count + 1,
-            stability = MIN(stability * 1.03, ?)
-        WHERE id = ?
-      `).run(now, cap, item.memory.id)
+    // Layer budgets: relevant topic/experience memories get most slots;
+    // unrelated core facts and follow-ups cannot crowd them out.
+    const selected: typeof scored = []
+    const selectedIds = new Set<string>()
+    const take = (items: typeof scored, max: number) => {
+      let taken = 0
+      for (const item of items) {
+        if (selected.length >= limit || taken >= max)
+          break
+        if (selectedIds.has(item.memory.id))
+          continue
+        selected.push(item)
+        selectedIds.add(item.memory.id)
+        taken += 1
+      }
     }
+    const relevant = scored.filter(item => item.relevance > 0)
+    take(relevant.filter(item => item.layer === 'topic' || item.layer === 'experience'), limit)
+    take(scored.filter(item => item.layer === 'followup'), 2)
+    // Core slot: boundaries always; other core facts only when highly
+    // important, and at most two unrelated ones.
+    take(scored.filter(item => item.layer === 'core'
+      && (item.memory.type === 'boundary' || item.memory.importance >= 0.85)), 2)
+    take(scored.filter(item => item.relevance > 0), limit)
+    if (selected.length === 0 && !queryText.trim() && !contextText.trim())
+      take(scored, Math.min(limit, 4))
+    selected.sort((left, right) => right.score - left.score)
 
-    return scored
+    // Search alone does not reinforce. Explicit reinforce=true is kept for
+    // callers that know the result was used; normal paths call reinforce()
+    // for the memories actually read/injected.
+    if (query.reinforce === true) {
+      await this.reinforce(
+        selected.filter(item => shouldReinforce(item.memory, item.relevance))
+          .map(item => item.memory.id),
+        now,
+      )
+    }
+    return selected
   }
 
   async confirm(id: string): Promise<MemoryEntry | undefined> {
@@ -970,6 +1120,7 @@ export class SqliteMemoryStore implements MemoryStore {
         this.db.prepare(`DELETE FROM memory_relations WHERE from_memory_id IN (${placeholders}) OR to_memory_id IN (${placeholders})`)
           .run(...ids, ...ids)
         this.db.prepare(`DELETE FROM memory_versions WHERE memory_id IN (${placeholders})`).run(...ids)
+        this.db.prepare('DELETE FROM memories_fts WHERE character_id = ?').run(this.characterId)
         this.db.prepare('DELETE FROM memories WHERE character_id = ?').run(this.characterId)
       }
       // Clearing memory is a reset, so the derived suppression fingerprints
@@ -1301,6 +1452,79 @@ export class SqliteMemoryStore implements MemoryStore {
     ))
   }
 
+  private ftsAvailable(): boolean {
+    const row = this.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memories_fts'",
+    ).get() as { name?: string } | undefined
+    return Boolean(row)
+  }
+
+  private indexMemory(entry: MemoryEntry, characterId = this.characterId): void {
+    if (!this.ftsAvailable())
+      return
+    this.db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(entry.id)
+    this.db.prepare(`
+      INSERT INTO memories_fts (memory_id, character_id, search_text)
+      VALUES (?, ?, ?)
+    `).run(
+      entry.id,
+      characterId,
+      memorySearchText([
+        entry.description,
+        entry.body,
+        entry.tags.join(' '),
+        entry.evidence,
+        entry.temporalExpression,
+      ]),
+    )
+  }
+
+  private deleteFts(id: string): void {
+    if (this.ftsAvailable())
+      this.db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(id)
+  }
+
+  /**
+   * FTS is derived data. Rebuild this character's index when counts drift
+   * (migration, backup import, or a database written by an older build).
+   */
+  private ensureFtsSync(): void {
+    if (!this.ftsAvailable())
+      return
+    const memoryCount = this.db.prepare(
+      'SELECT COUNT(*) AS count FROM memories WHERE character_id = ?',
+    ).get(this.characterId) as { count?: number } | undefined
+    const ftsCount = this.db.prepare(
+      'SELECT COUNT(*) AS count FROM memories_fts WHERE character_id = ?',
+    ).get(this.characterId) as { count?: number } | undefined
+    if (Number(memoryCount?.count ?? 0) === Number(ftsCount?.count ?? 0))
+      return
+    const rows = this.db.prepare(
+      'SELECT * FROM memories WHERE character_id = ?',
+    ).all(this.characterId) as unknown as MemoryRow[]
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM memories_fts WHERE character_id = ?').run(this.characterId)
+      for (const row of rows)
+        this.indexMemory(rowToMemory(row))
+    })
+  }
+
+  async reinforce(ids: string[], now = Date.now()): Promise<void> {
+    await this.readyPromise
+    for (const id of [...new Set(ids)]) {
+      const entry = this.readNow(id)
+      if (!entry || entry.status !== 'active')
+        continue
+      this.db.prepare(`
+        UPDATE memories
+        SET last_accessed_at = ?,
+            access_count = access_count + 1,
+            stability = MIN(stability * 1.03, ?)
+        WHERE id = ? AND character_id = ?
+      `).run(now, stabilityCap(entry.type), id, this.characterId)
+    }
+  }
+
   /**
    * Remove every plaintext copy of one memory.
    *
@@ -1328,6 +1552,7 @@ export class SqliteMemoryStore implements MemoryStore {
       this.db.prepare('DELETE FROM memory_relations WHERE from_memory_id = ? OR to_memory_id = ?')
         .run(memory.id, memory.id)
       this.db.prepare('DELETE FROM memory_versions WHERE memory_id = ?').run(memory.id)
+      this.deleteFts(memory.id)
       this.db.prepare('DELETE FROM memories WHERE id = ? AND character_id = ?')
         .run(memory.id, this.characterId)
     })
@@ -1493,6 +1718,7 @@ export class SqliteMemoryStore implements MemoryStore {
       entry.supersededBy ?? null,
       entry.version,
     )
+    this.indexMemory(entry, characterId)
     this.saveVersion(entry, 'migrate')
   }
 }

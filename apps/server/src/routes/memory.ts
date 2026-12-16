@@ -74,15 +74,24 @@ export function createMemoryRoute() {
     const types = c.req.query('type')?.split(',').filter((type): type is MemoryType => (
       (MEMORY_TYPES as readonly string[]).includes(type)
     ))
-    const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') ?? 200)))
+    const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') ?? 200) || 200))
+    const offset = Math.max(0, Number(c.req.query('offset') ?? 0) || 0)
+    const query = c.req.query('q')?.trim().slice(0, 200) || undefined
+    const options = {
+      status,
+      ...(types?.length ? { types } : {}),
+      ...(query ? { query } : {}),
+    }
+    const [entries, total] = await Promise.all([
+      memoryStore.list({ ...options, limit, offset }),
+      memoryStore.count(options),
+    ])
+    return c.json({ entries, total, limit, offset })
+  })
 
-    return c.json({
-      entries: await memoryStore.list({
-        status,
-        ...(types?.length ? { types } : {}),
-        limit,
-      }),
-    })
+  route.get('/usage', async (c) => {
+    const days = Math.min(365, Math.max(1, Number(c.req.query('days') ?? 30) || 30))
+    return c.json({ days, usage: c.get('runtime').usageStore.summary(days) })
   })
 
   route.get('/stats', async (c) => {

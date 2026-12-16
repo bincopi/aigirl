@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { openDatabase } from '../db/database'
 import { SqliteMemoryStore } from '../memory/sqlite-store'
-import { executeMemoryTool } from './tools'
+import { createMemoryTools, executeMemoryTool, MemoryAliasRegistry } from './tools'
 
 const temporaryDirectories: string[] = []
 const databases: DatabaseSync[] = []
@@ -68,5 +68,38 @@ describe('memory tools', () => {
     expect(result).toContain('已忘记')
     expect(await store.read(entry.id)).toBeUndefined()
     expect(await store.isSuppressed(entry.description, entry.body)).toBe(true)
+  })
+
+  it('gates write tools and searches with short aliases', async () => {
+    const store = await createStore()
+    const entry = await store.write({
+      description: '喜欢乌龙茶',
+      body: '用户喜欢无糖乌龙茶，累了会喝。',
+      tags: ['饮料'],
+    })
+    const readNames = createMemoryTools(store, [], 'read').map(tool => tool.type === 'function' ? tool.function.name : '')
+    expect(readNames).toEqual(['search_memory', 'read_memory'])
+    const writeNames = createMemoryTools(store, [], 'write').map(tool => tool.type === 'function' ? tool.function.name : '')
+    expect(writeNames).toContain('write_memory')
+
+    const aliases = new MemoryAliasRegistry()
+    const found = await executeMemoryTool(
+      store,
+      'search_memory',
+      JSON.stringify({ query: '乌龙茶' }),
+      [],
+      aliases,
+    )
+    expect(found).toContain('m1')
+    expect(found).not.toContain(entry.id)
+    const read = await executeMemoryTool(
+      store,
+      'read_memory',
+      JSON.stringify({ ids: ['m1'] }),
+      [],
+      aliases,
+    )
+    expect(read).toContain('无糖乌龙茶')
+    expect((await store.read(entry.id))?.accessCount).toBeGreaterThan(0)
   })
 })

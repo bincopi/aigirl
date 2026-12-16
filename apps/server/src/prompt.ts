@@ -1,20 +1,48 @@
 import type { CharacterCard, MemoryEntry, RelationshipSnapshot } from '@aigirl/shared'
-import { stageLabelFor } from '@aigirl/shared'
+import { estimateTokens, stageLabelFor } from '@aigirl/shared'
 
 import { formatTemporalForPrompt } from './memory/temporal'
 
-export function formatMemoryIndex(entries: MemoryEntry[]): string {
+export function memoryAlias(index: number): string {
+  return `m${index + 1}`
+}
+
+/**
+ * Token-budgeted memory context: short aliases instead of UUIDs, descriptions
+ * capped, and the most relevant bodies injected directly so the model rarely
+ * needs a read_memory round trip (which resends the whole context).
+ */
+export function formatMemoryIndex(entries: MemoryEntry[], tokenBudget = 400): string {
   if (entries.length === 0)
     return '记忆索引为空。'
 
   const now = Date.now()
-  return [
-    '记忆索引：',
-    ...entries.map((entry) => {
-      const time = formatTemporalForPrompt(entry, now)
-      return `- ${entry.id} [${entry.type} L${entry.level}${time}]: ${entry.description}`
-    }),
-  ].join('\n')
+  const lines = ['记忆索引（id 是本轮短编号）：']
+  entries.forEach((entry, index) => {
+    const time = formatTemporalForPrompt(entry, now)
+    const description = entry.description.slice(0, 60)
+    lines.push(`- ${memoryAlias(index)} [${entry.type} L${entry.level}${time}]: ${description}`)
+  })
+  let text = lines.join('\n')
+  const bodyLines: string[] = []
+  for (const [index, entry] of entries.slice(0, 3).entries()) {
+    const body = entry.body.trim().slice(0, 180)
+    if (!body || body === entry.description.trim())
+      continue
+    const line = `- ${memoryAlias(index)} 正文：${body}`
+    const candidate = `${text}\n${bodyLines.length === 0 ? '最相关记忆正文（可直接使用）：\n' : ''}${[...bodyLines, line].join('\n')}`
+    if (estimateTokens(candidate) > tokenBudget)
+      break
+    bodyLines.push(line)
+  }
+  if (bodyLines.length > 0)
+    text = `${text}\n最相关记忆正文（可直接使用）：\n${bodyLines.join('\n')}`
+  // Hard cap: drop index lines from the end rather than blowing the budget.
+  while (estimateTokens(text) > tokenBudget && text.includes('\n- m')) {
+    const cut = text.lastIndexOf('\n- m')
+    text = text.slice(0, cut)
+  }
+  return text
 }
 
 export function formatCurrentTime(now = new Date()): string {
@@ -113,6 +141,7 @@ export function formatMessageTimestamp(createdAt: number): string {
 export function buildSystemPrompt(input: {
   character: CharacterCard
   memories: MemoryEntry[]
+  memoryTokenBudget?: number | undefined
   summary?: string | undefined
   userName?: string | undefined
   now?: Date | undefined
@@ -266,6 +295,6 @@ export function buildSystemPrompt(input: {
     }
   }
 
-  parts.push('', formatMemoryIndex(input.memories))
+  parts.push('', formatMemoryIndex(input.memories, input.memoryTokenBudget ?? 400))
   return parts.join('\n')
 }

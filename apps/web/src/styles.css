@@ -2651,3 +2651,14 @@ select:focus-visible {
   margin-bottom: 2px;
   color: var(--muted, #777);
 }
+
+.memory-search-row {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.memory-search-row input {
+  flex: 1;
+  min-width: 0;
+}

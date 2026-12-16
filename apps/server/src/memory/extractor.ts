@@ -18,6 +18,8 @@ import {
 
 import type { SqlDatabase } from '../db/types'
 import type { SqliteRelationshipStore } from '../relationship/sqlite-store'
+import { usageFromProvider } from '../usage'
+import type { ModelUsageStore } from '../usage'
 import { SqliteMemoryExtractionJobStore } from './extraction-jobs'
 import type { MemoryExtractionJob } from './extraction-jobs'
 import {
@@ -56,6 +58,10 @@ interface MemoryExtractorOptions {
   jobStore?: SqliteMemoryExtractionJobStore | undefined
   maxAttempts?: number | undefined
   retryBaseDelayMs?: number | undefined
+  /** Turns per extraction model call. Default 1 (immediate). */
+  batchSize?: number | undefined
+  idleMs?: number | undefined
+  usageStore?: ModelUsageStore | undefined
 }
 
 /**
@@ -143,6 +149,17 @@ const responseSchema = z.object({
 })
 
 type ExtractionResponse = z.infer<typeof responseSchema>
+
+const batchResponseSchema = z.object({
+  results: z.array(z.object({
+    index: z.number().int().min(0),
+    memories: z.array(candidateSchema).max(3).default([]),
+    relationship: z.object({
+      affinityDelta: z.number().int().min(-3).max(3).default(0),
+      reason: z.string().trim().max(200).default(''),
+    }).default({ affinityDelta: 0, reason: '' }),
+  })).default([]),
+})
 type ExtractionCandidate = z.infer<typeof candidateSchema>
 
 const defaults: Record<MemoryType, { level: 0 | 1 | 2 | 3, stability: number, importance: number }> = {
@@ -301,7 +318,7 @@ export class MemoryExtractor {
   /** Resume jobs left pending/running by a previous process or Worker. */
   start(): void {
     if (this.options.enabled && this.jobStore)
-      this.schedule(0)
+      this.schedule(0, true)
   }
 
   close(): void {
@@ -337,7 +354,7 @@ export class MemoryExtractor {
       model: this.options.model,
     })
     if (job.status !== 'completed' && job.status !== 'failed')
-      this.schedule(0)
+      this.schedule(this.batchReady() ? 0 : (this.options.idleMs ?? 60_000), this.batchReady())
     return job
   }
 
@@ -364,15 +381,22 @@ export class MemoryExtractor {
       return job.savedCount
     if (job.status === 'failed')
       return 0
-    await this.drain()
+    const explicit = /记住|别忘|记一下|提醒我|以后记得/.test(input.userMessage.content)
+    if (explicit || this.batchReady())
+      await this.drain(true)
+    else
+      this.schedule(this.options.idleMs ?? 60_000, true)
     const after = this.jobStore.get(job.id)
-    if (after?.status === 'pending')
-      this.schedule(0)
     return after?.savedCount ?? 0
   }
 
-  /** Process every currently-due job for this character, oldest first. */
-  async drain(): Promise<void> {
+  private batchReady(): boolean {
+    const batchSize = this.options.batchSize ?? 1
+    return batchSize <= 1 || (this.jobStore?.dueCount() ?? 0) >= batchSize
+  }
+
+  /** Process due jobs in batches; force flushes a partial batch (idle/explicit). */
+  async drain(force = false): Promise<void> {
     if (!this.jobStore || !this.options.enabled || this.closed)
       return
     if (this.drainPromise)
@@ -383,10 +407,20 @@ export class MemoryExtractor {
         for (;;) {
           if (this.closed)
             break
-          const job = this.jobStore?.claimDue(Date.now(), JOB_LEASE_MS)
-          if (!job)
+          if (!force && !this.batchReady())
             break
-          await this.processClaimed(job)
+          const batchSize = Math.max(1, this.options.batchSize ?? 1)
+          const jobs: MemoryExtractionJob[] = []
+          for (let index = 0; index < batchSize; index += 1) {
+            const job = this.jobStore?.claimDue(Date.now(), JOB_LEASE_MS)
+            if (!job)
+              break
+            jobs.push(job)
+          }
+          if (jobs.length === 0)
+            break
+          await this.processClaimedBatch(jobs)
+          force = true
         }
       }
       catch (error) {
@@ -413,19 +447,57 @@ export class MemoryExtractor {
     return this.drainPromise
   }
 
-  private schedule(delayMs: number): void {
+  private schedule(delayMs: number, force = false): void {
     if (this.closed)
       return
     if (this.timer)
       clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = undefined
-      void this.drain().catch((error) => {
+      void this.drain(force).catch((error) => {
         console.warn('[memory] Extraction queue failed:', error)
       })
     }, Math.min(Math.max(0, delayMs), 15 * 60_000))
     const timer = this.timer as { unref?: () => void }
     timer.unref?.()
+  }
+
+  private async processClaimedBatch(jobs: MemoryExtractionJob[]): Promise<void> {
+    if (jobs.length === 1 || jobs.some(job => job.result !== undefined) || !this.options.client) {
+      for (const job of jobs)
+        await this.processClaimed(job)
+      return
+    }
+    try {
+      const inputs = jobs.map(job => inputSchema.parse(job.payload) as MemoryExtractionInput)
+      const results = await this.requestExtractionBatch(
+        inputs,
+        jobs[0]?.model || this.options.model,
+      )
+      for (const [index, job] of jobs.entries()) {
+        const parsed = results[index] ?? { memories: [], relationship: { affinityDelta: 0, reason: '' } }
+        this.jobStore?.saveResult(job.id, parsed, Date.now(), JOB_LEASE_MS)
+        await this.applyExtractionAsync(
+          inputs[index] as MemoryExtractionInput,
+          parsed,
+          job.idempotencyKey,
+          job.id,
+        )
+      }
+    }
+    catch (error) {
+      for (const job of jobs) {
+        const failed = this.jobStore?.fail(job.id, error, {
+          maxAttempts: this.options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+          baseDelayMs: this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
+        })
+        console.warn(
+          `[memory] Extraction job ${job.id} attempt ${job.attempts} failed`
+          + `${failed?.status === 'failed' ? ' permanently' : '; will retry'}:`,
+          error,
+        )
+      }
+    }
   }
 
   private async processClaimed(job: MemoryExtractionJob): Promise<void> {
@@ -539,10 +611,78 @@ export class MemoryExtractor {
       ],
     })
 
+    this.options.usageStore?.record({
+      kind: 'extraction',
+      model,
+      ...usageFromProvider(completion.usage),
+    })
     const content = completion.choices[0]?.message?.content
     if (typeof content !== 'string' || !content.trim())
       throw new Error('记忆提取模型返回了空内容。')
     return responseSchema.parse(JSON.parse(stripCodeFence(content)) as unknown)
+  }
+
+  private async requestExtractionBatch(
+    inputs: MemoryExtractionInput[],
+    model: string,
+  ): Promise<ExtractionResponse[]> {
+    if (!this.options.client)
+      throw new Error('记忆提取模型未配置。')
+    const existingByTurn = await Promise.all(inputs.map(input => this.relevantMemories(input)))
+    const completion = await this.options.client.chat.completions.create({
+      model,
+      temperature: 0.1,
+      max_tokens: Math.min(4000, 1100 * inputs.length),
+      stream: false,
+      messages: [
+        {
+          role: 'system',
+          content: `${EXTRACTION_PROMPT}\n\n批量模式：输入 turns 是多轮对话，每轮独立判断。`
+            + '只输出 {"results":[{"index":0,"memories":[...],'
+            + '"relationship":{"affinityDelta":0,"reason":""}}]}，'
+            + 'index 与 turns 下标一致，每轮最多 3 条。',
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            timezone: DEFAULT_MEMORY_TIMEZONE,
+            turns: inputs.map((input, index) => ({
+              index,
+              referenceTime: new Date(input.userMessage.createdAt ?? Date.now()).toISOString(),
+              existingMemories: (existingByTurn[index] ?? []).map(entry => ({
+                id: entry.id,
+                type: entry.type,
+                status: entry.status,
+                description: entry.description,
+                body: entry.body.slice(0, 300),
+                tags: entry.tags,
+                ...(entry.temporalStatus ? { temporalStatus: entry.temporalStatus } : {}),
+                ...(entry.dueAt ? { dueAt: new Date(entry.dueAt).toISOString() } : {}),
+                ...(entry.eventAt ? { eventAt: new Date(entry.eventAt).toISOString() } : {}),
+              })),
+              user: { id: input.userMessage.id, content: input.userMessage.content },
+              assistant: { id: input.assistantMessage.id, content: input.assistantMessage.content },
+            })),
+          }),
+        },
+      ],
+    })
+    this.options.usageStore?.record({
+      kind: 'extraction',
+      model,
+      ...usageFromProvider(completion.usage),
+    })
+    const content = completion.choices[0]?.message?.content
+    if (typeof content !== 'string' || !content.trim())
+      throw new Error('记忆提取模型返回了空内容。')
+    const parsed = batchResponseSchema.parse(JSON.parse(stripCodeFence(content)) as unknown)
+    return inputs.map((_input, index) => {
+      const result = parsed.results.find(item => item.index === index)
+      return {
+        memories: result?.memories ?? [],
+        relationship: result?.relationship ?? { affinityDelta: 0, reason: '' },
+      }
+    })
   }
 
   private evidenceFor(

@@ -81,7 +81,7 @@ describe('SqliteMemoryStore', () => {
 
     prepareDatabase(database)
 
-    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 11 })
+    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 12 })
     const columns = database.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
     expect(columns.map(column => column.name)).toEqual(expect.arrayContaining(['evidence', 'pending_action', 'event_at', 'due_at', 'temporal_status']))
     expect(database.prepare(
@@ -133,7 +133,7 @@ describe('SqliteMemoryStore', () => {
     expect(oldAfter?.supersededBy).toBe(corrected?.id)
   })
 
-  it('ranks relevant active memories and reinforces accessed ones', async () => {
+  it('ranks relevant active memories without reinforcing on search alone', async () => {
     const { store } = await createStore()
     const tea = await store.write({
       type: 'preference',
@@ -154,6 +154,8 @@ describe('SqliteMemoryStore', () => {
     expect(results[0]?.memory.id).toBe(tea.id)
     expect(results[0]?.relevance).toBeGreaterThan(0)
 
+    expect((await store.read(tea.id))?.accessCount).toBe(0)
+    await store.reinforce([tea.id])
     const accessed = await store.read(tea.id)
     expect(accessed?.accessCount).toBe(1)
     expect(accessed?.stability).toBeGreaterThan(30)
@@ -182,7 +184,7 @@ describe('SqliteMemoryStore', () => {
     expect(untouched?.stability).toBe(30)
 
     const matched = await store.read(tea.id)
-    expect(matched?.accessCount).toBe(1)
+    expect(matched?.accessCount).toBe(0)
   })
 
   it('caps stability growth so an event cannot become permanent', async () => {
@@ -197,8 +199,10 @@ describe('SqliteMemoryStore', () => {
       stability: 60,
     })
 
-    for (let index = 0; index < 120; index += 1)
-      await store.search({ text: '法院那边怎么样了', limit: 5 })
+    for (let index = 0; index < 120; index += 1) {
+      const found = await store.search({ text: '法院那边怎么样了', limit: 5 })
+      await store.reinforce(found.map(item => item.memory.id))
+    }
 
     const reinforced = await store.read(event.id)
     expect(reinforced?.accessCount).toBe(120)
@@ -610,7 +614,7 @@ describe('character isolation', () => {
     expect((await store.read(event.id))?.temporalStatus).toBe('done')
     expect((await store.read(state.id))?.temporalStatus).toBe('expired')
 
-    const results = await store.search({ text: '房租', now, limit: 10, reinforce: false })
+    const results = await store.search({ text: '房租', now, limit: 10, includeWeakMatches: true })
     expect(results[0]?.memory.id).toBe(open.id)
     expect(results.find(item => item.memory.id === done.id)?.score)
       .toBeLessThan(results[0]?.score ?? 0)
@@ -641,4 +645,76 @@ describe('character isolation', () => {
     expect(advanced?.dueAt).toBe(Date.parse('2026-12-25T20:00:00+08:00'))
   })
 
+})
+
+describe('layered recall and FTS pagination', () => {
+  it('finds old memories beyond 500 rows and pages search results', async () => {
+    const { store } = await createStore()
+    const old = await store.write({
+      type: 'identity',
+      level: 3,
+      description: '用户是幕墙工程师',
+      body: '用户做了九年幕墙设计和施工。',
+      importance: 0.9,
+      source: 'manual',
+    })
+    for (let index = 0; index < 520; index += 1) {
+      await store.write({
+        type: 'other',
+        description: `日常记录${index}`,
+        body: `第${index}条普通日常记录，内容各不相同。`,
+        source: 'manual',
+      })
+    }
+    const found = await store.search({ text: '幕墙工程师', limit: 5 })
+    expect(found.map(item => item.memory.id)).toContain(old.id)
+
+    const page1 = await store.list({ status: 'all', query: '日常记录', limit: 10, offset: 0 })
+    const page2 = await store.list({ status: 'all', query: '日常记录', limit: 10, offset: 10 })
+    expect(page1).toHaveLength(10)
+    expect(page2).toHaveLength(10)
+    expect(new Set([...page1, ...page2].map(entry => entry.id)).size).toBe(20)
+    expect(await store.count({ status: 'all', query: '日常记录' })).toBe(520)
+  })
+
+  it('does not let unrelated core memories crowd out topic memories', async () => {
+    const { store } = await createStore()
+    for (let index = 0; index < 6; index += 1) {
+      await store.write({
+        type: 'identity',
+        level: 3,
+        description: `核心事实${index}`,
+        body: `与当前话题无关的核心事实${index}。`,
+        importance: 0.95,
+        source: 'manual',
+      })
+    }
+    const topic = await store.write({
+      type: 'preference',
+      description: '喜欢无糖乌龙茶',
+      body: '用户累了会喝无糖乌龙茶。',
+      tags: ['乌龙茶'],
+      source: 'manual',
+    })
+    const results = await store.search({ text: '乌龙茶', limit: 4 })
+    expect(results[0]?.memory.id).toBe(topic.id)
+    expect(results.filter(item => item.layer === 'core').length).toBeLessThanOrEqual(2)
+  })
+
+  it('uses recent context for referential questions', async () => {
+    const { store } = await createStore()
+    const entry = await store.write({
+      type: 'event',
+      description: '下周二面试',
+      body: '用户下周二要去面试新工作。',
+      tags: ['面试', '工作'],
+      source: 'manual',
+    })
+    const results = await store.search({
+      text: '那件事后来呢',
+      contextText: '我下周二有个面试，有点紧张',
+      limit: 5,
+    })
+    expect(results.map(item => item.memory.id)).toContain(entry.id)
+  })
 })

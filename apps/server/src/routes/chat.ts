@@ -184,8 +184,17 @@ export function createChatRoute() {
       })
     }
 
+    const recallContext = storedMessages
+      .slice(Math.max(0, latestUserIndex - 6), latestUserIndex)
+      .map(message => message.content)
+      .join('\n')
+      .slice(-1200)
+    const toolMode = /记住|别忘|记一下|提醒我|以后记得|忘掉|忘记这|删除.*记忆|改一下.*记忆|纠正.*记忆|记错了/.test(latestUser?.content ?? '')
+      ? 'write' as const
+      : 'read' as const
     let memories: MemoryEntry[] = (await memoryStore.search({
       text: latestUser?.content ?? '',
+      contextText: recallContext,
       limit: 8,
     })).map(item => item.memory)
     const now = new Date()
@@ -251,6 +260,7 @@ export function createChatRoute() {
       character,
       stickerStyle: character.stickerStyle,
       memories,
+      memoryTokenBudget: config.memoryTokenBudget,
       userName: parsed.data.userName,
       now,
       lastInteractionAt,
@@ -353,6 +363,7 @@ export function createChatRoute() {
             if (result.factsSaved > 0) {
               memories = (await memoryStore.search({
                 text: latestUser?.content ?? '',
+                contextText: recallContext,
                 limit: 8,
               })).map(item => item.memory)
             }
@@ -374,6 +385,7 @@ export function createChatRoute() {
           character,
           stickerStyle: character.stickerStyle,
           memories,
+          memoryTokenBudget: config.memoryTokenBudget,
           summary: context?.summary,
           userName: parsed.data.userName,
           now,
@@ -395,6 +407,7 @@ export function createChatRoute() {
         let estimatedModelTokens = estimateRequestTokens({
           systemPrompt,
           messages: timedMessages,
+          toolMode: config.enableMemoryTools ? toolMode : 'none',
         })
         if (estimatedModelTokens > config.contextBudgetTokens && keptIndexes.length > config.keepRecentMessages) {
           keptIndexes = keptIndexes.slice(-config.keepRecentMessages)
@@ -402,6 +415,7 @@ export function createChatRoute() {
           estimatedModelTokens = estimateRequestTokens({
             systemPrompt,
             messages: timedMessages,
+            toolMode: config.enableMemoryTools ? toolMode : 'none',
           })
           warning ??= `上下文超过预算，已只发送最近 ${config.keepRecentMessages} 条消息。`
         }
@@ -418,6 +432,8 @@ export function createChatRoute() {
           })
         }
 
+        // Top memories' bodies are injected directly: that is actual use.
+        await memoryStore.reinforce(memories.slice(0, 3).map(memory => memory.id))
         let assistantReplyText = ''
         let lastEmotion: EmotionName | undefined
         let truncated = false
@@ -429,6 +445,9 @@ export function createChatRoute() {
           model: parsed.data.model,
           temperature: parsed.data.temperature,
           signal: c.req.raw.signal,
+          toolMode,
+          memoryIds: memories.map(memory => memory.id),
+          estimatedInputTokens: estimatedModelTokens,
         })) {
           if (closed || c.req.raw.signal.aborted)
             break

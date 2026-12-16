@@ -277,6 +277,16 @@ export class SqliteMemoryExtractionJobStore {
     return this.get(id)
   }
 
+  dueCount(now = Date.now()): number {
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS count FROM memory_extraction_jobs
+      WHERE character_id = ?
+        AND ((status = 'pending' AND next_attempt_at <= ?)
+          OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?))
+    `).get(this.characterId, now, now) as { count?: number } | undefined
+    return Number(row?.count ?? 0)
+  }
+
   nextDueAt(now = Date.now()): number | undefined {
     const row = this.db.prepare(`
       SELECT MIN(due_at) AS due_at FROM (

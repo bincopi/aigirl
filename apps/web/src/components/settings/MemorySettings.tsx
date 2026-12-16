@@ -18,6 +18,7 @@ interface Draft {
   level: 0 | 1 | 2 | 3
   description: string
   body: string
+  tags: string
   status?: MemoryStatus
 }
 
@@ -26,6 +27,7 @@ const emptyDraft: Draft = {
   level: 2,
   description: '',
   body: '',
+  tags: '',
 }
 
 const typeLabels: Record<MemoryType, string> = {
@@ -210,6 +212,9 @@ export function MemorySettings({ onLocateSource }: {
   const loading = useMemoryStore(state => state.loading)
   const error = useMemoryStore(state => state.error)
   const load = useMemoryStore(state => state.load)
+  const loadMore = useMemoryStore(state => state.loadMore)
+  const total = useMemoryStore(state => state.total)
+  const [memoryQuery, setMemoryQuery] = useState('')
   const create = useMemoryStore(state => state.create)
   const confirm = useMemoryStore(state => state.confirm)
   const reject = useMemoryStore(state => state.reject)
@@ -273,6 +278,7 @@ export function MemorySettings({ onLocateSource }: {
         level: draft.level,
         description: draft.description,
         body: draft.body,
+        tags: draft.tags.split(/[,，、\s]+/).map(tag => tag.trim()).filter(Boolean).slice(0, 8),
         ...(draft.status ? { status: draft.status } : {}),
       })
       setDraft(emptyDraft)
@@ -289,6 +295,7 @@ export function MemorySettings({ onLocateSource }: {
       level: entry.level,
       description: entry.description,
       body: entry.body,
+      tags: entry.tags.join('，'),
       status: entry.status,
     })
   }
@@ -320,6 +327,35 @@ export function MemorySettings({ onLocateSource }: {
           <strong>{followUps.length} 条</strong>
         </div>
       </div>
+
+      <div className="memory-search-row">
+        <input
+          type="search"
+          value={memoryQuery}
+          placeholder="搜索全部记忆（描述、正文、标签）"
+          onChange={event => setMemoryQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing)
+              void load(memoryQuery)
+          }}
+        />
+        <button type="button" className="outline-button" onClick={() => void load(memoryQuery)}>
+          搜索
+        </button>
+        {memoryQuery && (
+          <button
+            type="button"
+            className="outline-button"
+            onClick={() => {
+              setMemoryQuery('')
+              void load('')
+            }}
+          >
+            清除
+          </button>
+        )}
+      </div>
+      <p className="settings-note">已加载 {entries.length} / {total} 条记忆。</p>
 
       {followUps.length > 0 && (
         <div className="memory-followup-section">
@@ -524,6 +560,15 @@ export function MemorySettings({ onLocateSource }: {
             onChange={event => setDraft(current => ({ ...current, body: event.target.value }))}
           />
         </label>
+        <label className="field">
+          <span>召回标签</span>
+          <input
+            type="text"
+            value={draft.tags}
+            placeholder="以后可能怎么问到它，例如：乌龙茶，饮料"
+            onChange={event => setDraft(current => ({ ...current, tags: event.target.value }))}
+          />
+        </label>
         <div className="button-row">
           <button type="button" className="primary-button" onClick={() => void submit()} disabled={!draft.body.trim() || saving}>
             <Plus size={15} />
@@ -589,6 +634,12 @@ export function MemorySettings({ onLocateSource }: {
           </article>
         ))}
       </div>
+
+      {entries.length < total && (
+        <button type="button" className="outline-button" disabled={loading} onClick={() => void loadMore()}>
+          {loading ? '加载中…' : `加载更多（还剩 ${total - entries.length} 条）`}
+        </button>
+      )}
 
       {history.length > 0 && (
         <details className="memory-history">
