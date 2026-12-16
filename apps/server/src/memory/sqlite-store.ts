@@ -14,7 +14,18 @@ import type {
 
 import { DEFAULT_CHARACTER_ID, MEMORY_STATUSES, MEMORY_TYPES } from '@aigirl/shared'
 
-import { clamp01, clampLevel, isLifeSensitiveFact, isSensitiveFact, normalizeFactDescription } from './policy'
+import {
+  assessMemoryWrite,
+  clamp01,
+  clampLevel,
+  createMemorySuppression,
+  isLifeSensitiveFact,
+  isSensitiveFact,
+  matchesMemorySuppression,
+  normalizeFactDescription,
+} from './policy'
+
+import type { MemorySuppression } from './policy'
 
 interface MemoryRow {
   id: string
@@ -38,6 +49,14 @@ interface MemoryRow {
   updated_at: number
   superseded_by: string | null
   version: number
+}
+
+interface MemorySuppressionRow {
+  id: string
+  description_fingerprint: string
+  body_fingerprint: string
+  description_token_hashes: string
+  body_token_hashes: string
 }
 
 /**
@@ -293,6 +312,7 @@ function typeBoost(type: MemoryType): number {
 }
 
 export class SqliteMemoryStore implements MemoryStore {
+  private transactionDepth = 0
   private readyPromise: Promise<void> = Promise.resolve()
 
   constructor(
@@ -357,32 +377,55 @@ export class SqliteMemoryStore implements MemoryStore {
     // re-parent (i.e. steal) it. A store must only ever touch its own rows.
     if (input.id && this.otherCharacterOwns(input.id))
       throw new Error('这条记忆属于另一个角色，不能在这里写入。')
-    const existing = input.id ? this.readNow(input.id) : undefined
+    let existing = input.id ? this.readNow(input.id) : undefined
     const now = Date.now()
     const body = input.body.trim()
     if (!body)
       throw new Error('记忆内容不能为空。')
-
-    const shouldConfirm = input.needsConfirmation
-      ?? existing?.needsConfirmation
-      ?? false
-    const status = input.status
-      ?? existing?.status
-      ?? (shouldConfirm || input.sensitivity === 'sensitive' ? 'candidate' : 'active')
     const description = (input.description.trim() || body.slice(0, 80)).slice(0, 150)
+    const type = input.type ?? existing?.type ?? 'other'
+    const confidence = clamp01(input.confidence ?? existing?.confidence ?? 0.8)
+
+    // A soft-deleted row can only arrive from an old backup. Purge it and
+    // record its suppression before deciding whether this write may proceed;
+    // writing over it would resurrect a fact the user already removed.
+    if (existing?.status === 'deleted') {
+      this.purgeMemory(existing, 'legacy-deleted')
+      existing = undefined
+    }
+
+    const matchingSuppressions = this.matchingSuppressions(description, body)
+    if (matchingSuppressions.length > 0 && !input.allowSuppressed)
+      throw new Error('这条记忆已被遗忘或拒绝，不会重新保存。')
+
+    const assessment = assessMemoryWrite({
+      description,
+      body,
+      type,
+      confidence,
+      sensitivity: input.sensitivity ?? existing?.sensitivity,
+      needsConfirmation: input.needsConfirmation ?? existing?.needsConfirmation,
+      requestedStatus: input.status ?? existing?.status,
+      source: input.source ?? 'system',
+      explicitUserRequest: input.explicitUserRequest,
+    })
+    if (assessment.blocked)
+      throw new Error('这类敏感信息不会保存到长期记忆。')
+
+    const status = assessment.status
     const entry: MemoryEntry = {
       id: existing?.id ?? input.id ?? crypto.randomUUID(),
-      type: input.type ?? existing?.type ?? 'other',
+      type,
       level: input.level ?? existing?.level ?? 2,
       description,
       body,
       tags: [...new Set(input.tags ?? existing?.tags ?? [])].slice(0, 10),
       status,
-      confidence: clamp01(input.confidence ?? existing?.confidence ?? 0.8),
+      confidence,
       importance: clamp01(input.importance ?? existing?.importance ?? 0.5),
       stability: Math.max(1, input.stability ?? existing?.stability ?? 30),
-      sensitivity: input.sensitivity ?? existing?.sensitivity ?? 'normal',
-      needsConfirmation: input.needsConfirmation ?? existing?.needsConfirmation ?? status === 'candidate',
+      sensitivity: assessment.sensitivity,
+      needsConfirmation: assessment.needsConfirmation,
       sourceMessageIds: [...new Set(input.sourceMessageIds ?? existing?.sourceMessageIds ?? [])],
       ...(input.validFrom ?? existing?.validFrom ? { validFrom: input.validFrom ?? existing?.validFrom } : {}),
       ...(input.validUntil ?? existing?.validUntil ? { validUntil: input.validUntil ?? existing?.validUntil } : {}),
@@ -394,65 +437,71 @@ export class SqliteMemoryStore implements MemoryStore {
       version: existing ? existing.version + 1 : 1,
     }
 
-    if (existing)
-      this.saveVersion(existing, 'update')
+    return this.transaction(() => {
+      if (input.allowSuppressed) {
+        for (const suppression of matchingSuppressions)
+          this.db.prepare('DELETE FROM memory_suppressions WHERE id = ?').run(suppression.id)
+      }
+      if (existing)
+        this.saveVersion(existing, 'update')
 
-    this.db.prepare(`
-      INSERT INTO memories (
-        id, character_id, type, level, description, body, tags, status, confidence, importance,
-        stability, sensitivity, needs_confirmation, source_message_ids, valid_from,
-        valid_until, last_accessed_at, access_count, created_at, updated_at,
-        superseded_by, version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        type = excluded.type,
-        level = excluded.level,
-        description = excluded.description,
-        body = excluded.body,
-        tags = excluded.tags,
-        status = excluded.status,
-        confidence = excluded.confidence,
-        importance = excluded.importance,
-        stability = excluded.stability,
-        sensitivity = excluded.sensitivity,
-        needs_confirmation = excluded.needs_confirmation,
-        source_message_ids = excluded.source_message_ids,
-        valid_from = excluded.valid_from,
-        valid_until = excluded.valid_until,
-        last_accessed_at = excluded.last_accessed_at,
-        access_count = excluded.access_count,
-        updated_at = excluded.updated_at,
-        superseded_by = excluded.superseded_by,
-        version = excluded.version
-    `).run(
-      entry.id,
-      this.characterId,
-      entry.type,
-      entry.level,
-      entry.description,
-      entry.body,
-      stringifyArray(entry.tags),
-      entry.status,
-      entry.confidence,
-      entry.importance,
-      entry.stability,
-      entry.sensitivity,
-      entry.needsConfirmation ? 1 : 0,
-      stringifyArray(entry.sourceMessageIds),
-      entry.validFrom ?? null,
-      entry.validUntil ?? null,
-      entry.lastAccessedAt ?? null,
-      entry.accessCount,
-      entry.createdAt,
-      entry.updatedAt,
-      entry.supersededBy ?? null,
-      entry.version,
-    )
+      this.db.prepare(`
+        INSERT INTO memories (
+          id, character_id, type, level, description, body, tags, status, confidence, importance,
+          stability, sensitivity, needs_confirmation, source_message_ids, valid_from,
+          valid_until, last_accessed_at, access_count, created_at, updated_at,
+          superseded_by, version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          type = excluded.type,
+          level = excluded.level,
+          description = excluded.description,
+          body = excluded.body,
+          tags = excluded.tags,
+          status = excluded.status,
+          confidence = excluded.confidence,
+          importance = excluded.importance,
+          stability = excluded.stability,
+          sensitivity = excluded.sensitivity,
+          needs_confirmation = excluded.needs_confirmation,
+          source_message_ids = excluded.source_message_ids,
+          valid_from = excluded.valid_from,
+          valid_until = excluded.valid_until,
+          last_accessed_at = excluded.last_accessed_at,
+          access_count = excluded.access_count,
+          updated_at = excluded.updated_at,
+          superseded_by = excluded.superseded_by,
+          version = excluded.version
+      `).run(
+        entry.id,
+        this.characterId,
+        entry.type,
+        entry.level,
+        entry.description,
+        entry.body,
+        stringifyArray(entry.tags),
+        entry.status,
+        entry.confidence,
+        entry.importance,
+        entry.stability,
+        entry.sensitivity,
+        entry.needsConfirmation ? 1 : 0,
+        stringifyArray(entry.sourceMessageIds),
+        entry.validFrom ?? null,
+        entry.validUntil ?? null,
+        entry.lastAccessedAt ?? null,
+        entry.accessCount,
+        entry.createdAt,
+        entry.updatedAt,
+        entry.supersededBy ?? null,
+        entry.version,
+      )
 
-    if (!existing)
-      this.saveVersion(entry, 'create')
+      if (!existing)
+        this.saveVersion(entry, 'create')
 
-    return entry
+      return entry
+    })
   }
 
   async search(query: MemorySearchQuery): Promise<ScoredMemory[]> {
@@ -511,110 +560,114 @@ export class SqliteMemoryStore implements MemoryStore {
   async confirm(id: string): Promise<MemoryEntry | undefined> {
     await this.readyPromise
     const existing = this.readNow(id)
-    if (!existing || existing.status === 'deleted')
+    if (!existing)
       return undefined
+    if (existing.status === 'deleted') {
+      this.purgeMemory(existing, 'legacy-deleted')
+      return undefined
+    }
 
-    this.saveVersion(existing, 'confirm')
-    const now = Date.now()
-    this.db.prepare(`
-      UPDATE memories
-      SET status = 'active',
-          needs_confirmation = 0,
-          confidence = MAX(confidence, 0.85),
-          version = version + 1,
-          updated_at = ?
-      WHERE id = ?
-    `).run(now, id)
-    return this.readNow(id)
+    return this.transaction(() => {
+      this.saveVersion(existing, 'confirm')
+      const now = Date.now()
+      this.db.prepare(`
+        UPDATE memories
+        SET status = 'active',
+            needs_confirmation = 0,
+            confidence = MAX(confidence, 0.85),
+            version = version + 1,
+            updated_at = ?
+        WHERE id = ? AND character_id = ?
+      `).run(now, id, this.characterId)
+      return this.readNow(id)
+    })
   }
 
   async reject(id: string): Promise<boolean> {
     await this.readyPromise
     const existing = this.readNow(id)
-    if (!existing || existing.status === 'deleted')
+    if (!existing)
       return false
-
-    this.saveVersion(existing, 'reject')
-    this.db.prepare(`
-      UPDATE memories
-      SET status = 'deleted',
-          needs_confirmation = 0,
-          version = version + 1,
-          updated_at = ?
-      WHERE id = ?
-    `).run(Date.now(), id)
+    this.purgeMemory(existing, 'rejected')
     return true
   }
 
   async correct(id: string, input: MemoryInput, reason = 'user correction'): Promise<MemoryEntry | undefined> {
     await this.readyPromise
     const existing = this.readNow(id)
-    if (!existing || existing.status === 'deleted')
+    if (!existing)
       return undefined
+    if (existing.status === 'deleted') {
+      this.purgeMemory(existing, 'legacy-deleted')
+      return undefined
+    }
 
-    const next = this.writeNow({
-      ...input,
-      id: undefined,
-      type: input.type ?? existing.type,
-      level: input.level ?? existing.level,
-      status: input.status ?? 'active',
-      confidence: input.confidence ?? Math.max(existing.confidence, 0.85),
-      importance: input.importance ?? existing.importance,
-      stability: input.stability ?? existing.stability,
-      sensitivity: input.sensitivity ?? existing.sensitivity,
-      needsConfirmation: false,
-      sourceMessageIds: input.sourceMessageIds ?? existing.sourceMessageIds,
-      tags: input.tags ?? existing.tags,
+    return this.transaction(() => {
+      const next = this.writeNow({
+        ...input,
+        id: undefined,
+        type: input.type ?? existing.type,
+        level: input.level ?? existing.level,
+        status: input.status ?? 'active',
+        confidence: input.confidence ?? Math.max(existing.confidence, 0.85),
+        importance: input.importance ?? existing.importance,
+        stability: input.stability ?? existing.stability,
+        sensitivity: input.sensitivity ?? existing.sensitivity,
+        needsConfirmation: input.needsConfirmation ?? false,
+        sourceMessageIds: input.sourceMessageIds ?? existing.sourceMessageIds,
+        tags: input.tags ?? existing.tags,
+      })
+
+      this.saveVersion(existing, `correct:${reason}`)
+      this.db.prepare(`
+        UPDATE memories
+        SET status = 'corrected',
+            superseded_by = ?,
+            needs_confirmation = 0,
+            version = version + 1,
+            updated_at = ?
+        WHERE id = ? AND character_id = ?
+      `).run(next.id, Date.now(), id, this.characterId)
+
+      this.db.prepare(`
+        INSERT INTO memory_relations (id, from_memory_id, to_memory_id, relation_type, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(crypto.randomUUID(), id, next.id, 'corrects', Date.now())
+
+      return next
     })
-
-    this.saveVersion(existing, `correct:${reason}`)
-    this.db.prepare(`
-      UPDATE memories
-      SET status = 'corrected',
-          superseded_by = ?,
-          needs_confirmation = 0,
-          version = version + 1,
-          updated_at = ?
-      WHERE id = ?
-    `).run(next.id, Date.now(), id)
-
-    this.db.prepare(`
-      INSERT INTO memory_relations (id, from_memory_id, to_memory_id, relation_type, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(crypto.randomUUID(), id, next.id, 'corrects', Date.now())
-
-    return next
   }
 
   async forget(id: string): Promise<boolean> {
     await this.readyPromise
     const existing = this.readNow(id)
-    if (!existing || existing.status === 'deleted')
+    if (!existing)
       return false
-
-    this.saveVersion(existing, 'forget')
-    this.db.prepare(`
-      UPDATE memories
-      SET status = 'deleted',
-          needs_confirmation = 0,
-          version = version + 1,
-          updated_at = ?
-      WHERE id = ?
-    `).run(Date.now(), id)
+    this.purgeMemory(existing, 'forgotten')
     return true
+  }
+
+  async isSuppressed(description: string, body: string): Promise<boolean> {
+    await this.readyPromise
+    return this.matchingSuppressions(description, body).length > 0
   }
 
   async clear(): Promise<void> {
     await this.readyPromise
-    const ids = (this.db.prepare('SELECT id FROM memories WHERE character_id = ?')
-      .all(this.characterId) as Array<{ id: string }>).map(row => row.id)
-    if (ids.length === 0)
-      return
-    const placeholders = ids.map(() => '?').join(',')
-    this.db.prepare(`DELETE FROM memory_relations WHERE from_memory_id IN (${placeholders}) OR to_memory_id IN (${placeholders})`)
-      .run(...ids, ...ids)
-    this.db.prepare(`DELETE FROM memory_versions WHERE memory_id IN (${placeholders})`).run(...ids)
-    this.db.prepare('DELETE FROM memories WHERE character_id = ?').run(this.characterId)
+    this.transaction(() => {
+      const ids = (this.db.prepare('SELECT id FROM memories WHERE character_id = ?')
+        .all(this.characterId) as Array<{ id: string }>).map(row => row.id)
+      if (ids.length > 0) {
+        const placeholders = ids.map(() => '?').join(',')
+        this.db.prepare(`DELETE FROM memory_relations WHERE from_memory_id IN (${placeholders}) OR to_memory_id IN (${placeholders})`)
+          .run(...ids, ...ids)
+        this.db.prepare(`DELETE FROM memory_versions WHERE memory_id IN (${placeholders})`).run(...ids)
+        this.db.prepare('DELETE FROM memories WHERE character_id = ?').run(this.characterId)
+      }
+      // Clearing memory is a reset, so the derived suppression fingerprints
+      // go too rather than remaining as hidden memory-derived data.
+      this.db.prepare('DELETE FROM memory_suppressions WHERE character_id = ?').run(this.characterId)
+    })
   }
 
   async stats(): Promise<MemoryStats> {
@@ -633,6 +686,87 @@ export class SqliteMemoryStore implements MemoryStore {
       candidates: Number(row?.candidates ?? 0),
       total: Number(row?.total ?? 0),
     }
+  }
+
+  private transaction<T>(work: () => T): T {
+    if (this.transactionDepth > 0)
+      return work()
+    this.db.exec('BEGIN IMMEDIATE')
+    this.transactionDepth += 1
+    try {
+      const result = work()
+      this.db.exec('COMMIT')
+      return result
+    }
+    catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      }
+      catch {
+        // Preserve the original failure.
+      }
+      throw error
+    }
+    finally {
+      this.transactionDepth -= 1
+    }
+  }
+
+  private suppressions(): Array<MemorySuppression & { id: string }> {
+    const rows = this.db.prepare(`
+      SELECT id, description_fingerprint, body_fingerprint,
+             description_token_hashes, body_token_hashes
+      FROM memory_suppressions
+      WHERE character_id = ?
+    `).all(this.characterId) as unknown as MemorySuppressionRow[]
+    return rows.map(row => ({
+      id: row.id,
+      descriptionFingerprint: row.description_fingerprint,
+      bodyFingerprint: row.body_fingerprint,
+      descriptionTokenHashes: parseStringArray(row.description_token_hashes),
+      bodyTokenHashes: parseStringArray(row.body_token_hashes),
+    }))
+  }
+
+  private matchingSuppressions(
+    description: string,
+    body: string,
+  ): Array<MemorySuppression & { id: string }> {
+    return this.suppressions().filter(suppression => (
+      matchesMemorySuppression(description, body, [suppression])
+    ))
+  }
+
+  /**
+   * Remove every plaintext copy of one memory.
+   *
+   * Only a suppression fingerprint remains, so the extractor cannot learn the
+   * same fact again while no readable version survives in the database.
+   */
+  private purgeMemory(memory: MemoryEntry, reason: string): void {
+    this.transaction(() => {
+      const suppression = createMemorySuppression(memory.description, memory.body)
+      this.db.prepare(`
+        INSERT INTO memory_suppressions (
+          id, character_id, description_fingerprint, body_fingerprint,
+          description_token_hashes, body_token_hashes, reason, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        crypto.randomUUID(),
+        this.characterId,
+        suppression.descriptionFingerprint,
+        suppression.bodyFingerprint,
+        JSON.stringify(suppression.descriptionTokenHashes),
+        JSON.stringify(suppression.bodyTokenHashes),
+        reason,
+        Date.now(),
+      )
+      this.db.prepare('DELETE FROM memory_relations WHERE from_memory_id = ? OR to_memory_id = ?')
+        .run(memory.id, memory.id)
+      this.db.prepare('DELETE FROM memory_versions WHERE memory_id = ?').run(memory.id)
+      this.db.prepare('DELETE FROM memories WHERE id = ? AND character_id = ?')
+        .run(memory.id, this.characterId)
+    })
   }
 
   private saveVersion(memory: MemoryEntry, reason: string) {

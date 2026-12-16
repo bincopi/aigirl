@@ -195,6 +195,8 @@ export interface MemoryEntry {
   version: number
 }
 
+export type MemoryWriteSource = 'manual' | 'extractor' | 'tool' | 'compactor' | 'system'
+
 export interface MemoryInput {
   id?: string | undefined
   type?: MemoryType | undefined
@@ -213,6 +215,12 @@ export interface MemoryInput {
   validUntil?: number | undefined
   createdAt?: number | undefined
   updatedAt?: number | undefined
+  /** Internal provenance used by the server-side write policy; not accepted from the memory API. */
+  source?: MemoryWriteSource | undefined
+  /** The user explicitly asked for this fact to be remembered. */
+  explicitUserRequest?: boolean | undefined
+  /** A person re-adding a forgotten fact by hand overrides its suppression fingerprint. */
+  allowSuppressed?: boolean | undefined
 }
 
 export interface MemoryListOptions {

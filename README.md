@@ -60,7 +60,8 @@ OPENAI_MODEL=gpt-4o-mini
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `PORT` | `8787` | 服务端端口 |
-| `HOST` | `127.0.0.1` | 监听地址。接口没有鉴权，默认只允许本机访问 |
+| `HOST` | `127.0.0.1` | 监听地址。非本机地址必须同时设置 `ACCESS_TOKEN` |
+| `ACCESS_TOKEN` | 空 | API 访问口令，至少 8 个字符；在设置里填写同一口令 |
 | `CHARACTER_ID` | `mai` | 请求不带角色头时使用哪个角色 |
 | `TTS_PROVIDER` | `auto` | `auto` / `edge` / `azure`，见下方「语音」 |
 | `OPENAI_PROXY_URL` | 空 | 可选 HTTP(S) 代理，国内访问 Google 时需要 |
@@ -290,9 +291,11 @@ docs                架构、记忆系统、生活系统、手机部署
 - `POST /api/v1/memory/:id/confirm`：确认候选记忆
 - `POST /api/v1/memory/:id/reject`：拒绝候选记忆
 - `POST /api/v1/memory/:id/correct`：纠正记忆并保留版本
-- `DELETE /api/v1/memory/:id`：遗忘一条记忆
+- `DELETE /api/v1/memory/:id`：彻底遗忘一条记忆，只保留不可读的抑制指纹防止重新提取
 - `GET /api/v1/memory/stats`：读取记忆统计
 - `GET /api/v1/conversation`：读取服务端保存的最近会话，浏览器本地记录丢失时用于恢复
+- `DELETE /api/v1/conversation`：彻底删除当前角色的服务端聊天记录和附件
+- `DELETE /api/v1/conversation/:id`：彻底删除指定会话和其附件
 - `GET /api/v1/relationship`：读取好感度、关系阶段和最近一次变化
 - `GET /api/v1/characters`：角色列表（设置 → 角色页使用）
 - `GET /api/v1/health`：返回压缩预算、目标、保留条数、摘要模型和当前语音提供方
@@ -338,8 +341,9 @@ docs                架构、记忆系统、生活系统、手机部署
 **换角色后看不到之前的聊天**：每个角色有独立的 localStorage 槽位，这是设计如此。
 切回原来的角色就会恢复。
 
-**手机打不开**：确认手机和电脑在同一网络，且用 `HOST=0.0.0.0` 启动、访问的是
-`http://<电脑 IP>:8787/`。公网访问见 [`docs/mobile.md`](docs/mobile.md)。
+**手机打不开**：确认手机和电脑在同一网络，且用 `HOST=0.0.0.0` 并设置
+`ACCESS_TOKEN` 启动、访问的是 `http://<电脑 IP>:8787/`，然后在设置 → 模型 →
+服务器里填写同一口令。公网访问见 [`docs/mobile.md`](docs/mobile.md)。
 
 **切换角色会看到别人的记忆吗**：不会。服务端所有表都带 `character_id`，浏览器槽位
 也按 id 分开。如果确实串了，多半是浏览器残留了旧版本存储，清除站点数据后重开。

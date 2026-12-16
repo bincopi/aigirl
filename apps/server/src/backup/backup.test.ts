@@ -169,4 +169,76 @@ describe('backup export/import', () => {
     const row = target.prepare("SELECT body FROM memories WHERE id = 'x1'").get() as { body?: string } | undefined
     expect(row?.body).toBe('不属于这个版本的角色。')
   })
+  it('exports suppression fingerprints without forgotten plaintext', async () => {
+    const source = await openTempDatabase()
+    const app = createAppOn(source)
+    const created = await app.request('/api/v1/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'event',
+        description: '用户去法院提交资料',
+        body: '用户今天去法院提交资料。',
+      }),
+    })
+    const { entry } = await created.json() as { entry: { id: string } }
+    await app.request(`/api/v1/memory/${entry.id}`, { method: 'DELETE' })
+
+    const text = await (await app.request('/api/v1/backup/export')).text()
+    expect(text).not.toContain('法院')
+    const envelope = parseBackup(text)
+    expect(envelope.tables.memories).toEqual([])
+    expect(envelope.tables.memory_versions).toEqual([])
+    expect(envelope.tables.memory_suppressions).toHaveLength(1)
+  })
+
+  it('strips deleted plaintext from an older backup on import', async () => {
+    const target = await openTempDatabase()
+    const app = createAppOn(target)
+    const oldBackup = JSON.stringify({
+      format: 'aigirl-backup',
+      version: 1,
+      exportedAt: 1,
+      characters: ['mai'],
+      tables: {
+        memories: [{
+          id: 'deleted-1',
+          character_id: 'mai',
+          type: 'event',
+          level: 2,
+          description: '已经删除的事实',
+          body: '这段明文不该被导入。',
+          tags: '[]',
+          status: 'deleted',
+          confidence: 0.9,
+          importance: 0.5,
+          stability: 30,
+          sensitivity: 'normal',
+          needs_confirmation: 0,
+          source_message_ids: '[]',
+          access_count: 0,
+          created_at: 1,
+          updated_at: 1,
+          version: 2,
+        }],
+        memory_versions: [{
+          id: 'version-1',
+          memory_id: 'deleted-1',
+          version: 1,
+          snapshot: '{"body":"这段明文不该被导入。"}',
+          reason: 'forget',
+          created_at: 1,
+        }],
+      },
+    })
+
+    const imported = await app.request('/api/v1/backup/import', {
+      method: 'POST',
+      body: form(oldBackup),
+    })
+    expect(imported.status).toBe(200)
+    expect(target.prepare('SELECT COUNT(*) AS count FROM memories').get()).toMatchObject({ count: 0 })
+    expect(target.prepare('SELECT COUNT(*) AS count FROM memory_versions').get()).toMatchObject({ count: 0 })
+  })
+
 })

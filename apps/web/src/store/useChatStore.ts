@@ -11,7 +11,7 @@ import {
   pruneContext,
 } from '@aigirl/shared'
 
-import { compactContext, streamChat } from '../lib/api'
+import { compactContext, deleteConversationHistory, streamChat } from '../lib/api'
 import { restoreActiveCharacterId, setActiveCharacterId } from '../lib/active-character'
 import { createLocalConversationStore, INITIAL_RENDER_COUNT, recoverConversationFromServer } from '../lib/conversation'
 import { createLocalConversationContextStore } from '../lib/conversation-context'
@@ -167,6 +167,11 @@ interface ChatState {
   compactNow: () => Promise<void>
   clearContextSummary: () => Promise<void>
   clearContextWarning: () => void
+  /** Start a fresh local transcript; older server conversations remain recoverable. */
+  startNewConversation: () => Promise<void>
+  /** Delete this character's server history and attachments, then start fresh locally. */
+  deleteHistory: () => Promise<{ attachmentFailures: number }>
+  /** @deprecated Use startNewConversation; kept for existing callers. */
   clear: () => Promise<void>
   setEmotion: (emotion: EmotionName) => void
 }
@@ -670,15 +675,17 @@ export const useChatStore = create<ChatState>((set, get) => {
       set({ contextWarning: null })
     },
 
-    async clear() {
+    async startNewConversation() {
       abortController?.abort()
       abortController = null
       stopReplySpeech()
+      heldMessages = undefined
       const messages = initialMessages(session.character)
       const conversationId = session.ids.reset()
       set({
         messages,
         conversationId,
+        hydrated: true,
         streaming: false,
         speaking: false,
         emotion: DEFAULT_EMOTION,
@@ -687,10 +694,23 @@ export const useChatStore = create<ChatState>((set, get) => {
         context: null,
         compacting: false,
         contextWarning: null,
+        truncatedHistory: false,
       })
       await session.conversations.clear()
       await session.contexts.clear()
       await session.conversations.save(messages)
+    },
+
+    async deleteHistory() {
+      // Server first: if the request fails, the local transcript stays put
+      // instead of looking deleted while the recoverable copy survives.
+      const result = await deleteConversationHistory()
+      await get().startNewConversation()
+      return { attachmentFailures: result.attachmentFailures }
+    },
+
+    async clear() {
+      await get().startNewConversation()
     },
 
     setEmotion(emotion) {

@@ -120,6 +120,58 @@ export class SqliteConversationStore {
     }
   }
 
+  /**
+   * Delete one conversation, or every conversation for a character.
+   *
+   * Returns the attachment ids referenced by the removed messages so the
+   * caller can delete their bytes from the attachment store. Message rows are
+   * removed by the foreign-key cascade; the explicit delete keeps the result
+   * correct even if a database was created before that cascade existed.
+   */
+  deleteConversations(
+    characterId: string,
+    conversationId?: string,
+  ): { conversations: number, messages: number, attachmentIds: string[] } {
+    const conversationRows = (conversationId
+      ? this.db.prepare('SELECT id FROM conversations WHERE character_id = ? AND id = ?')
+          .all(characterId, conversationId)
+      : this.db.prepare('SELECT id FROM conversations WHERE character_id = ?')
+          .all(characterId)) as Array<{ id: string }>
+    if (conversationRows.length === 0)
+      return { conversations: 0, messages: 0, attachmentIds: [] }
+
+    const ids = conversationRows.map(row => row.id)
+    const placeholders = ids.map(() => '?').join(',')
+    const messageRows = this.db.prepare(`
+      SELECT attachments FROM messages WHERE conversation_id IN (${placeholders})
+    `).all(...ids) as Array<{ attachments: string }>
+    const attachmentIds = [...new Set(
+      messageRows.flatMap(row => parseAttachments(row.attachments).map(attachment => attachment.id)),
+    )]
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare(`DELETE FROM messages WHERE conversation_id IN (${placeholders})`).run(...ids)
+      this.db.prepare(`DELETE FROM conversations WHERE id IN (${placeholders})`).run(...ids)
+      this.db.exec('COMMIT')
+    }
+    catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      }
+      catch {
+        // Preserve the original failure.
+      }
+      throw error
+    }
+
+    return {
+      conversations: ids.length,
+      messages: messageRows.length,
+      attachmentIds,
+    }
+  }
+
   countMessages(conversationId: string): number {
     const row = this.db.prepare('SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ?').get(conversationId) as { count?: number } | undefined
     return Number(row?.count ?? 0)

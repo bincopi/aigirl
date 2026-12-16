@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { MEMORY_STATUSES, MEMORY_TYPES } from '@aigirl/shared'
+import { MEMORY_TYPES } from '@aigirl/shared'
 
 import type { MemoryStatus, MemoryType } from '@aigirl/shared'
 import type { AppEnv } from '../runtime'
@@ -13,7 +13,7 @@ const memoryWriteSchema = z.object({
   description: z.string().trim().max(150).default(''),
   body: z.string().trim().min(1).max(2000),
   tags: z.array(z.string().trim().max(40)).max(8).optional(),
-  status: z.enum(MEMORY_STATUSES).optional(),
+  status: z.enum(['candidate', 'active']).optional(),
   confidence: z.number().min(0).max(1).optional(),
   importance: z.number().min(0).max(1).optional(),
   stability: z.number().min(1).max(3650).optional(),
@@ -32,8 +32,10 @@ const correctionSchema = z.object({
   level: z.number().int().min(0).max(3).transform(value => value as 0 | 1 | 2 | 3).optional(),
 })
 
+const QUERYABLE_STATUSES = ['candidate', 'active', 'superseded', 'corrected'] as const
+
 function statusFromQuery(value: string | undefined): MemoryStatus | 'all' {
-  if (value && (MEMORY_STATUSES as readonly string[]).includes(value))
+  if (value && (QUERYABLE_STATUSES as readonly string[]).includes(value))
     return value as MemoryStatus
   return 'all'
 }
@@ -75,7 +77,7 @@ export function createMemoryRoute() {
     }
 
     try {
-      const entry = await c.get('runtime').memoryStore.write(parsed.data)
+      const entry = await c.get('runtime').memoryStore.write({ ...parsed.data, source: 'manual', allowSuppressed: true })
       return c.json({ entry }, 201)
     }
     catch (error) {
@@ -121,6 +123,8 @@ export function createMemoryRoute() {
         body: parsed.data.body,
         ...(parsed.data.type ? { type: parsed.data.type } : {}),
         ...(parsed.data.level !== undefined ? { level: parsed.data.level as 0 | 1 | 2 | 3 } : {}),
+        source: 'manual',
+        allowSuppressed: true,
       },
       parsed.data.reason || 'user correction',
     )

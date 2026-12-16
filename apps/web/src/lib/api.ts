@@ -14,7 +14,7 @@ import type {
 
 import type { ChatAttachment } from '@aigirl/shared'
 
-import { characterHeaders } from './active-character'
+import { apiHeaders } from './api-headers'
 import { resolveUrl } from './server-base'
 
 const STREAM_IDLE_TIMEOUT_MS = 60_000
@@ -51,7 +51,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(resolveUrl(url), { headers: characterHeaders() })
+  const response = await fetch(resolveUrl(url), { headers: apiHeaders() })
   if (!response.ok)
     throw new Error(await readError(response))
   return await response.json() as T
@@ -63,7 +63,7 @@ export async function uploadAttachment(file: File): Promise<ChatAttachment> {
   form.append('file', file)
   const response = await fetch(resolveUrl('/api/v1/attachments'), {
     method: 'POST',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
     body: form,
   })
   if (!response.ok)
@@ -88,8 +88,8 @@ export function attachmentUrl(characterId: string, attachment: ChatAttachment): 
  */
 export async function fetchAttachmentBlob(characterId: string, attachment: ChatAttachment): Promise<string> {
   const response = await fetch(
-    `/api/v1/attachments/${encodeURIComponent(characterId)}/${encodeURIComponent(attachment.id)}`,
-    { headers: characterHeaders() },
+    resolveUrl(`/api/v1/attachments/${encodeURIComponent(characterId)}/${encodeURIComponent(attachment.id)}`),
+    { headers: apiHeaders() },
   )
   if (!response.ok)
     throw new Error(await readError(response))
@@ -118,6 +118,26 @@ export function fetchConversationHistory(): Promise<{
   return getJson('/api/v1/conversation')
 }
 
+export async function deleteConversationHistory(): Promise<{
+  conversations: number
+  messages: number
+  attachments: number
+  attachmentFailures: number
+}> {
+  const response = await fetch(resolveUrl('/api/v1/conversation'), {
+    method: 'DELETE',
+    headers: apiHeaders(),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  return await response.json() as {
+    conversations: number
+    messages: number
+    attachments: number
+    attachmentFailures: number
+  }
+}
+
 export function fetchRelationship(): Promise<RelationshipSnapshot> {
   return getJson<RelationshipSnapshot>('/api/v1/relationship')
 }
@@ -130,7 +150,7 @@ export async function fetchMemory(): Promise<MemoryEntry[]> {
 export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
   const response = await fetch(resolveUrl('/api/v1/memory'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(input),
   })
   if (!response.ok)
@@ -142,7 +162,7 @@ export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
 export async function deleteMemory(id: string): Promise<void> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}`), {
     method: 'DELETE',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -151,7 +171,7 @@ export async function deleteMemory(id: string): Promise<void> {
 export async function clearMemory(): Promise<void> {
   const response = await fetch(resolveUrl('/api/v1/memory'), {
     method: 'DELETE',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -164,7 +184,7 @@ export async function fetchMemoryStats(): Promise<MemoryStats> {
 export async function confirmMemory(id: string): Promise<MemoryEntry> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/confirm`), {
     method: 'POST',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -175,7 +195,7 @@ export async function confirmMemory(id: string): Promise<MemoryEntry> {
 export async function rejectMemory(id: string): Promise<void> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/reject`), {
     method: 'POST',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -190,7 +210,7 @@ export async function correctMemory(id: string, input: {
 }): Promise<MemoryEntry> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/correct`), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(input),
   })
   if (!response.ok)
@@ -206,7 +226,7 @@ export async function compactContext(input: {
 }): Promise<CompactResponse> {
   const response = await fetch(resolveUrl('/api/v1/compact'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       messages: input.messages,
       ...(input.context ? { context: input.context } : {}),
@@ -238,7 +258,7 @@ export async function streamChat(input: {
 }): Promise<void> {
   const response = await fetch(resolveUrl('/api/v1/chat'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       messages: input.messages,
       ...(input.context ? { context: input.context } : {}),

@@ -64,6 +64,7 @@ export interface MemoryStore {
   reject(id: string): Promise<boolean>
   correct(id: string, input: MemoryInput, reason?: string): Promise<MemoryEntry | undefined>
   forget(id: string): Promise<boolean>
+  isSuppressed(description: string, body: string): Promise<boolean>
   clear(): Promise<void>
   stats(): Promise<MemoryStats>
 }

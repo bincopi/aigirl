@@ -20,11 +20,11 @@
 
 ```bash
 npm run build          # 生成 apps/web/dist
-HOST=0.0.0.0 npm run dev:server
+HOST=0.0.0.0 ACCESS_TOKEN='换成至少8个字符的口令' npm run dev:server
 ```
 
 服务端会自动托管 `apps/web/dist`，于是 `http://<笔记本 IP>:8787/` 就是一个完整可用的页面。
-手机连同一个 wifi，浏览器打开这个地址即可。
+手机连同一个 wifi，浏览器打开这个地址，再到设置 → 模型 → 服务器填写同一访问口令。
 
 - 优点：零配置，`http://` 下 iOS 也不会拦截麦克风/音频（本项目目前只用播放）。
 - 缺点：出门就废；`http://` 不是安全上下文，以后要接麦克风必须换 HTTPS。
@@ -35,8 +35,8 @@ HOST=0.0.0.0 npm run dev:server
 ip -4 addr show scope global | grep -oP 'inet \K[\d.]+'
 ```
 
-此时 **不要把 `HOST` 设成 `0.0.0.0` 又暴露到公网**：接口没有鉴权，任何能访问的人都能清空记忆、
-消耗模型额度。局域网内用没问题，公网走第二种方式。
+非本机监听时服务端会强制要求 `ACCESS_TOKEN`。但口令走明文 HTTP 时只能防住
+随手访问，**不要把 `HOST=0.0.0.0` 直接暴露到公网**；公网走第二种方式。
 
 ## 二、Cloudflare Tunnel（推荐，任何网络）
 
@@ -86,7 +86,8 @@ Cloudflare 免费，Tunnel 不需要开放路由器端口，也不用固定公�
 
 ### 一定要加 Cloudflare Access
 
-接口没有登录，隧道一开就是公网可达。Access 可以免费挡在隧道前面：
+隧道一开就是公网可达。即使另外设置了 `ACCESS_TOKEN`，也建议用 Access
+免费挡在隧道前面：
 
 1. Cloudflare 控制台 → Zero Trust → Access → Applications → Add an application → Self-hosted。
 2. 域名填 `chat.你的域名`。

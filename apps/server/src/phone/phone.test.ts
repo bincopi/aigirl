@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { AttachmentStore } from '../attachments/store'
 import { openDatabase } from '../db/database'
@@ -98,17 +98,25 @@ describe('phone app', () => {
   })
 
   it('answers a chat turn with the fixed sleep notice instead of the model', async () => {
-    // The model client is configured, but she is asleep at this hour whatever
-    // the local clock says, so this exercises the route without a network call.
-    const { app } = boot()
-    const response = await app.request('/api/v1/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [{ role: 'user', content: '在吗' }] }),
-    })
-    expect(response.status).toBe(200)
-    const text = await response.text()
-    expect(text.length).toBeGreaterThan(0)
+    // The model client is configured, but she is asleep at 02:00 in her time
+    // zone, so this exercises the route without a network call at any hour the
+    // suite happens to run.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-28T02:00:00+08:00'))
+    try {
+      const { app } = boot()
+      const response = await app.request('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: '在吗' }] }),
+      })
+      expect(response.status).toBe(200)
+      const text = await response.text()
+      expect(text.length).toBeGreaterThan(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })
 

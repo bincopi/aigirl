@@ -16,6 +16,7 @@ import {
 import type { ChatAttachment } from '@aigirl/shared'
 
 import { attachmentUrl, uploadAttachment } from '../lib/api'
+import { clearChatDraft, loadChatDraft, saveChatDraft } from '../lib/chat-draft'
 import { isPhoneBuild } from '../lib/phone-build'
 import { unlockAudioPlayback } from '../lib/server-speech'
 import { useAttachmentUrl } from '../lib/use-attachment-url'
@@ -153,7 +154,8 @@ export function ChatPanel() {
   const reloadHealth = useHealthStore(state => state.load)
   const autoSpeak = useSettingsStore(state => state.autoSpeak)
   const setAutoSpeak = useSettingsStore(state => state.setAutoSpeak)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(() => loadChatDraft(character.id))
+  const [draggingFiles, setDraggingFiles] = useState(false)
   const [pending, setPending] = useState<PendingAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [pinnedToBottom, setPinnedToBottom] = useState(true)
@@ -164,6 +166,19 @@ export function ChatPanel() {
   const composerWrapRef = useRef<HTMLElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // Each character keeps her own unfinished sentence.
+  useEffect(() => {
+    setDraft(loadChatDraft(character.id))
+    setPending((state) => {
+      for (const item of state) {
+        if (item.previewUrl)
+          URL.revokeObjectURL(item.previewUrl)
+      }
+      return []
+    })
+    setAttachmentError(null)
+  }, [character.id])
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const element = scrollRef.current
@@ -266,6 +281,7 @@ export function ChatPanel() {
     // first sentence is allowed to start on iOS without a second tap.
     unlockAudioPlayback()
     setDraft('')
+    clearChatDraft(character.id)
     setPending((state) => {
       for (const item of state) {
         if (item.previewUrl)
@@ -285,12 +301,15 @@ export function ChatPanel() {
     })
   }
 
-  async function handleFiles(files: FileList | null) {
-    if (!files || files.length === 0)
+  async function handleFiles(files: Iterable<File> | null) {
+    if (!files)
+      return
+    const chosenFiles = [...files]
+    if (chosenFiles.length === 0)
       return
     setAttachmentError(null)
 
-    const chosen = [...files]
+    const chosen = chosenFiles
     const room = MAX_ATTACHMENTS - pending.length
     if (room <= 0) {
       setAttachmentError(`一条消息最多 ${MAX_ATTACHMENTS} 个文件。`)
@@ -535,7 +554,27 @@ export function ChatPanel() {
           {streaming ? '正在回复' : speaking ? '正在说话' : null}
         </div>
 
-        <div className={`composer ${streaming ? 'is-streaming' : ''}`}>
+        <div
+          className={`composer ${streaming ? 'is-streaming' : ''} ${draggingFiles ? 'is-dragging' : ''}`}
+          onDragOver={(event) => {
+            if (!event.dataTransfer.types.includes('Files'))
+              return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'copy'
+            setDraggingFiles(true)
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+              setDraggingFiles(false)
+          }}
+          onDrop={(event) => {
+            if (event.dataTransfer.files.length === 0)
+              return
+            event.preventDefault()
+            setDraggingFiles(false)
+            void handleFiles(event.dataTransfer.files)
+          }}
+        >
           {attachmentError && (
             <div className="attachment-error">
               <span>{attachmentError}</span>
@@ -572,8 +611,22 @@ export function ChatPanel() {
           <textarea
             ref={textareaRef}
             value={draft}
-            onChange={event => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              saveChatDraft(character.id, event.target.value)
+            }}
+            onPaste={(event) => {
+              if (event.clipboardData.files.length === 0)
+                return
+              event.preventDefault()
+              void handleFiles(event.clipboardData.files)
+            }}
             onKeyDown={(event) => {
+              // Enter confirms an IME candidate while composing; it must not
+              // also send the half-finished sentence. keyCode 229 covers
+              // browsers that report composition only that way.
+              if (event.nativeEvent.isComposing || event.keyCode === 229)
+                return
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()
                 void submit()
@@ -641,7 +694,7 @@ export function ChatPanel() {
         </div>
 
         <div className="composer-note">
-          <span>Enter 发送 · Shift + Enter 换行</span>
+          <span>Enter 发送 · Shift + Enter 换行 · 可粘贴或拖入文件</span>
           <span>{lastMessage?.role === 'assistant' ? '文字会被朗读' : '语音将在 App 版开放'}</span>
         </div>
       </footer>

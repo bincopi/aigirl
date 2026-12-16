@@ -318,6 +318,8 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       const description = (fact.description.trim() || body.slice(0, 80)).slice(0, 150)
       if (isNearDuplicateFact(description, descriptions) || isNearDuplicateFact(body, bodies))
         continue
+      if (await this.options.memoryStore.isSuppressed(description, body))
+        continue
 
       try {
         await this.options.memoryStore.write({
@@ -332,6 +334,7 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
           sensitivity: isLifeSensitiveFact(`${description}\n${body}`) ? 'sensitive' : 'normal',
           needsConfirmation: true,
           sourceMessageIds,
+          source: 'compactor',
         })
         descriptions.push(description)
         bodies.push(body)

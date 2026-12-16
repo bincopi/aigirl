@@ -21,6 +21,9 @@ const configSchema = z.object({
   // conversation rows are keyed by character id, so switching keeps the old
   // character's data intact and simply loads the other one.
   CHARACTER_ID: z.string().trim().min(1).default('mai'),
+  // Optional passphrase for the HTTP API. Required by the desktop entry when
+  // HOST is not loopback; the phone's in-app Worker does not expose a socket.
+  ACCESS_TOKEN: z.string().trim().min(8).optional().transform(value => value || undefined),
   ENABLE_MEMORY_TOOLS: z.string().trim().default('true').transform(value => value !== 'false'),
   AUTO_COMPACT: z.string().trim().default('true').transform(value => value !== 'false'),
   CONTEXT_BUDGET_TOKENS: z.coerce.number().int().min(1000).max(200000).default(12000),
@@ -101,6 +104,7 @@ export interface AppConfig {
   readonly memoryExtractionModel: string | undefined
   readonly memoryExtractionMaxCandidates: number
   readonly characterId: string
+  readonly accessToken: string | undefined
   readonly ttsProvider: 'auto' | 'edge' | 'azure' | 'http'
   readonly ttsVoice: string
   readonly ttsStyle: string
@@ -134,6 +138,7 @@ export function parseAppConfig(raw: Record<string, string | undefined>): AppConf
     memoryExtractionModel: value.MEMORY_EXTRACTION_MODEL,
     memoryExtractionMaxCandidates: value.MEMORY_EXTRACTION_MAX_CANDIDATES,
     characterId: value.CHARACTER_ID,
+    accessToken: value.ACCESS_TOKEN,
     ttsProvider: value.TTS_PROVIDER,
     ttsVoice: value.TTS_VOICE,
     ttsStyle: value.TTS_STYLE,
@@ -143,5 +148,22 @@ export function parseAppConfig(raw: Record<string, string | undefined>): AppConf
     ttsHttpKey: value.TTS_HTTP_KEY,
     ttsHttpModel: value.TTS_HTTP_MODEL,
     ttsHttpVoices: value.TTS_HTTP_VOICES,
+  }
+}
+
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
+
+/**
+ * The API can read and delete memory and spend model quota, so a non-loopback
+ * bind without a passphrase is a configuration error, not a warning to scroll
+ * past. A tunnel that terminates on loopback (for example Cloudflare Access)
+ * remains usable without ACCESS_TOKEN because HOST stays loopback.
+ */
+export function assertAccessTokenForHost(host: string, accessToken: string | undefined): void {
+  if (!LOOPBACK_HOSTS.has(host.trim().toLowerCase()) && !accessToken) {
+    throw new Error(
+      'HOST 不是本机地址时必须设置 ACCESS_TOKEN（至少 8 个字符），并在 App 的设置里填写同一口令。',
+    )
   }
 }

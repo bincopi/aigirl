@@ -22,4 +22,6 @@ export interface AttachmentStoreLike {
   load(characterId: string, id: string): Promise<SavedAttachment | undefined>
   /** Text of a text-like attachment, capped; undefined for images and binaries. */
   loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined>
+  /** Remove the bytes and metadata for one attachment. Missing files are already deleted. */
+  delete(characterId: string, id: string): Promise<void>
 }

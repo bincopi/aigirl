@@ -75,6 +75,21 @@ export class OpfsAttachmentStore implements AttachmentStoreLike {
     }
   }
 
+  async delete(characterId: string, id: string): Promise<void> {
+    if (!CHARACTER_PATTERN.test(characterId) || !ATTACHMENT_ID_PATTERN.test(id))
+      return
+    try {
+      const directory = await this.characterDir(characterId, false)
+      await Promise.allSettled([
+        directory.removeEntry(id),
+        directory.removeEntry(`${id}.json`),
+      ])
+    }
+    catch {
+      // No character directory means there is nothing left to delete.
+    }
+  }
+
   async loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined> {
     if (attachment.kind !== 'text')
       return undefined

@@ -341,6 +341,108 @@ describe('retrieval relevance', () => {
   })
 })
 
+describe('forgetting and write policy', () => {
+  it('purges forgotten plaintext and suppresses re-learning it', async () => {
+    const { database, store } = await createStore()
+    const entry = await store.write({
+      type: 'event',
+      description: '用户去法院提交资料',
+      body: '用户今天去法院提交资料。',
+    })
+    await store.write({
+      id: entry.id,
+      description: '用户去法院提交资料',
+      body: '用户今天下午去法院提交资料。',
+    })
+
+    expect(await store.forget(entry.id)).toBe(true)
+    expect(await store.read(entry.id)).toBeUndefined()
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memories').get()).toMatchObject({ count: 0 })
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_versions').get()).toMatchObject({ count: 0 })
+    const suppressions = database.prepare('SELECT * FROM memory_suppressions').all() as Array<Record<string, unknown>>
+    expect(suppressions).toHaveLength(1)
+    expect(JSON.stringify(suppressions)).not.toContain('法院')
+    expect(await store.isSuppressed('用户去法院提交资料', '用户去法院提交资料。')).toBe(true)
+
+    await expect(store.write({
+      type: 'event',
+      description: '用户去法院提交资料',
+      body: '用户去法院提交资料。',
+      source: 'extractor',
+    })).rejects.toThrow(/已被遗忘或拒绝/)
+
+    // A person deliberately re-adding it by hand restores the fact and
+    // removes the suppression fingerprint.
+    const restored = await store.write({
+      type: 'event',
+      description: '用户去法院提交资料',
+      body: '用户去法院提交资料。',
+      source: 'manual',
+      allowSuppressed: true,
+    })
+    expect(restored.status).toBe('active')
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_suppressions').get()).toMatchObject({ count: 0 })
+  })
+
+  it('purges rejected candidates instead of soft-deleting them', async () => {
+    const { database, store } = await createStore()
+    const candidate = await store.write({
+      type: 'profile',
+      description: '用户最近换了工作',
+      body: '用户说自己最近换了工作。',
+      status: 'candidate',
+      needsConfirmation: true,
+    })
+
+    expect(await store.reject(candidate.id)).toBe(true)
+    expect(await store.list({ status: 'all' })).toEqual([])
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_versions').get()).toMatchObject({ count: 0 })
+    expect(await store.isSuppressed(candidate.description, candidate.body)).toBe(true)
+  })
+
+  it('applies the same sensitive policy to tool and manual writes', async () => {
+    const { store } = await createStore()
+    await expect(store.write({
+      type: 'profile',
+      description: '联系方式',
+      body: '13800138000',
+      status: 'active',
+      needsConfirmation: false,
+      source: 'tool',
+    })).rejects.toThrow(/敏感信息/)
+
+    const manual = await store.write({
+      type: 'profile',
+      description: '联系方式',
+      body: '13800138000',
+      status: 'active',
+      source: 'manual',
+    })
+    expect(manual).toMatchObject({ status: 'candidate', sensitivity: 'sensitive', needsConfirmation: true })
+
+    const identity = await store.write({
+      type: 'identity',
+      description: '用户是建筑工程师',
+      body: '用户说自己是建筑工程师。',
+      confidence: 0.99,
+      needsConfirmation: false,
+      source: 'tool',
+    })
+    expect(identity.status).toBe('candidate')
+  })
+
+  it('clearing memory also clears suppression fingerprints', async () => {
+    const { database, store } = await createStore()
+    const entry = await store.write({
+      description: '喜欢乌龙茶',
+      body: '用户喜欢无糖乌龙茶。',
+    })
+    await store.forget(entry.id)
+    await store.clear()
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_suppressions').get()).toMatchObject({ count: 0 })
+  })
+})
+
 describe('character isolation', () => {
   it('keeps one character out of another character\'s memories', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'aigirl-isolation-'))

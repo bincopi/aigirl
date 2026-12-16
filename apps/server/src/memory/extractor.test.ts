@@ -157,6 +157,38 @@ describe('MemoryExtractor', () => {
     expect(await store.list()).toHaveLength(1)
   })
 
+  it('does not re-extract a rejected fact', async () => {
+    const store = await createStore()
+    const candidate = await store.write({
+      type: 'event',
+      description: '用户去法院提交资料',
+      body: '用户今天去法院提交资料。',
+      status: 'candidate',
+      needsConfirmation: true,
+    })
+    await store.reject(candidate.id)
+
+    const extractor = new MemoryExtractor({
+      client: fakeClient([{
+        type: 'event',
+        description: '用户去法院提交资料',
+        body: '用户去法院提交资料。',
+        confidence: 0.95,
+      }]),
+      model: 'test-model',
+      memoryStore: store,
+      enabled: true,
+      maxCandidates: 3,
+    })
+    const saved = await extractor.extract({
+      userMessage: { id: 'u-rejected', content: '我今天去法院提交资料了，路上花了不少时间。' },
+      assistantMessage: { id: 'a-rejected', content: '辛苦了。' },
+    })
+
+    expect(saved).toBe(0)
+    expect(await store.list({ status: 'all' })).toEqual([])
+  })
+
   it('applies a bounded relationship delta from the same post-turn analysis', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'aigirl-relationship-extract-'))
     temporaryDirectories.push(directory)

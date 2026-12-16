@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,6 +68,16 @@ export class AttachmentStore implements AttachmentStoreLike {
     catch {
       return undefined
     }
+  }
+
+  async delete(characterId: string, id: string): Promise<void> {
+    if (!isSafeRef(characterId, id))
+      return
+    const directory = join(this.root, characterId)
+    await Promise.all([
+      rm(join(directory, id), { force: true }),
+      rm(join(directory, `${id}.json`), { force: true }),
+    ])
   }
 
   async loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined> {

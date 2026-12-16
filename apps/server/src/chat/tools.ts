@@ -211,14 +211,14 @@ export async function executeMemoryTool(
           level,
           description,
           body,
-          status: needsConfirmation ? 'candidate' : 'active',
           confidence,
           importance,
           needsConfirmation,
           sourceMessageIds,
           tags,
+          source: 'tool',
         })
-        results.push(needsConfirmation
+        results.push(saved.status === 'candidate'
           ? `已保存为候选记忆 "${saved.id}"，等待用户确认。`
           : `已记住 "${saved.id}"。`)
       }
@@ -244,6 +244,7 @@ export async function executeMemoryTool(
       ...(rawType ? { type: rawType } : {}),
       ...(level !== undefined ? { level } : {}),
       sourceMessageIds,
+      source: 'tool',
     }, typeof args.reason === 'string' ? args.reason : 'user correction')
 
     return corrected ? `已纠正记忆，新条目为 "${corrected.id}"。` : `没有找到 id 为 "${id}" 的记忆。`

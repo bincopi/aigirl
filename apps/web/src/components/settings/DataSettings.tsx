@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
 
-import { Eraser, RotateCcw, Trash2, Upload } from 'lucide-react'
+import { Eraser, MessageSquarePlus, RotateCcw, Trash2, Upload } from 'lucide-react'
 
+import { apiHeaders } from '../../lib/api-headers'
 import { detectWebgl, hasCubismCore } from '../../lib/capabilities'
 import { clearAllLocalConversations } from '../../lib/conversation'
 import { isPhoneBuild } from '../../lib/phone-build'
@@ -40,8 +41,11 @@ type Phase =
  * dialog that read like "merge".
  */
 export function DataSettings() {
-  const clearChat = useChatStore(state => state.clear)
+  const startNewConversation = useChatStore(state => state.startNewConversation)
+  const deleteHistory = useChatStore(state => state.deleteHistory)
+  const clearContextSummary = useChatStore(state => state.clearContextSummary)
   const clearMemory = useMemoryStore(state => state.clear)
+  const [dataNote, setDataNote] = useState<string | null>(null)
   const resetSettings = useSettingsStore(state => state.reset)
   const health = useHealthStore(state => state.health)
   const live2dReady = hasCubismCore() && detectWebgl()
@@ -54,7 +58,7 @@ export function DataSettings() {
     try {
       const form = new FormData()
       form.append('file', file)
-      const response = await fetch('/api/v1/backup/inspect', { method: 'POST', body: form })
+      const response = await fetch('/api/v1/backup/inspect', { method: 'POST', headers: apiHeaders(), body: form })
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: { message?: string } } | null
         throw new Error(body?.error?.message || `读取失败（${response.status}）`)
@@ -72,7 +76,7 @@ export function DataSettings() {
     try {
       const form = new FormData()
       form.append('file', file)
-      const response = await fetch('/api/v1/backup/import', { method: 'POST', body: form })
+      const response = await fetch('/api/v1/backup/import', { method: 'POST', headers: apiHeaders(), body: form })
       const body = await response.json().catch(() => null) as
         | { rows: number, characters: string[], unknownCharacters: string[] }
         | { error?: { message?: string } }
@@ -105,31 +109,63 @@ export function DataSettings() {
         <p>聊天记录、记忆和设置保存在不同位置，可以分别清理。</p>
       </div>
 
+      {dataNote && <div className="inline-banner is-warning">{dataNote}</div>}
+
       <div className="data-list">
         <button
           type="button"
           onClick={() => {
-            if (window.confirm('要清空当前对话吗？'))
-              void clearChat()
+            if (window.confirm('要开启一段新对话吗？旧对话仍保留在服务端，长期记忆不会删除。'))
+              void startNewConversation()
           }}
         >
-          <Eraser size={17} />
+          <MessageSquarePlus size={17} />
           <span>
-            <strong>清空对话</strong>
-            <small>只删除聊天记录，不删除记忆。</small>
+            <strong>开启新对话</strong>
+            <small>只换一段新的聊天，旧记录和记忆都保留。</small>
           </span>
         </button>
         <button
           type="button"
           onClick={() => {
-            if (window.confirm('要清空所有长期记忆吗？'))
-              void clearMemory()
+            if (!window.confirm('要彻底删除这位角色的全部聊天记录吗？服务端消息和附件都会删除，无法恢复；长期记忆不会删除。'))
+              return
+            setDataNote(null)
+            void deleteHistory()
+              .then((result) => {
+                if (result.attachmentFailures > 0)
+                  setDataNote(`聊天记录已删除，但有 ${result.attachmentFailures} 个附件文件没能删除。`)
+              })
+              .catch((error: unknown) => {
+                setDataNote(error instanceof Error ? error.message : '删除聊天记录失败。')
+              })
+          }}
+        >
+          <Eraser size={17} />
+          <span>
+            <strong>彻底删除聊天记录</strong>
+            <small>删除服务端消息、附件和本机记录，不删除记忆。</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!window.confirm('要清空所有长期记忆吗？'))
+              return
+            const alsoClearSummary = window.confirm(
+              '同时清理上下文摘要吗？摘要里可能还留着同样的事实。点“确定”一起清理，点“取消”只清长期记忆。',
+            )
+            void (async () => {
+              await clearMemory()
+              if (alsoClearSummary)
+                await clearContextSummary()
+            })()
           }}
         >
           <Trash2 size={17} />
           <span>
             <strong>清空记忆</strong>
-            <small>删除服务端保存的长期事实。</small>
+            <small>删除服务端保存的长期事实，可同时清理摘要。</small>
           </span>
         </button>
         <button

@@ -13,7 +13,8 @@
  * on-device probe found fragile. A JSON export is also readable and diffable,
  * which matters for a file the user is about to copy by hand.
  *
- * What travels: memories with their version history, the relationship and
+ * What travels: memories with their version history, suppression fingerprints
+ * for forgotten/rejected facts (never their plaintext), the relationship and
  * character state, the conversation and its messages, the life simulation
  * (clock, days, events, threads, share queue). What does not: attachments —
  * the desktop keeps none of this machine's messages they reference, and the
@@ -37,6 +38,7 @@ const TABLES = [
   'memories',
   'memory_versions',
   'memory_relations',
+  'memory_suppressions',
   'character_state',
   'relationship_state',
   'relationship_shifts',
@@ -77,6 +79,38 @@ function tableColumns(db: SqlDatabase, table: TableName): string[] {
  * without the reader knowing which columns once existed: missing ones stay
  * absent and the insert falls back to the column's default.
  */
+/**
+ * Remove plaintext copies of deleted memories from a table set.
+ *
+ * Current builds purge forgotten/rejected rows immediately, but an older
+ * database or backup can still carry status='deleted' rows plus their version
+ * snapshots. Neither exporting nor importing may resurrect that plaintext.
+ */
+function stripDeletedMemories(
+  tables: BackupEnvelope['tables'],
+): BackupEnvelope['tables'] {
+  const memories = tables.memories ?? []
+  const deletedIds = new Set(
+    memories
+      .filter(row => row.status === 'deleted')
+      .map(row => row.id)
+      .filter((id): id is string => typeof id === 'string'),
+  )
+  if (deletedIds.size === 0)
+    return tables
+  return {
+    ...tables,
+    memories: memories.filter(row => row.status !== 'deleted'),
+    memory_versions: (tables.memory_versions ?? []).filter(row => (
+      typeof row.memory_id !== 'string' || !deletedIds.has(row.memory_id)
+    )),
+    memory_relations: (tables.memory_relations ?? []).filter(row => (
+      (typeof row.from_memory_id !== 'string' || !deletedIds.has(row.from_memory_id))
+      && (typeof row.to_memory_id !== 'string' || !deletedIds.has(row.to_memory_id))
+    )),
+  }
+}
+
 export function exportBackup(db: SqlDatabase, now = Date.now()): BackupEnvelope {
   const tables: BackupEnvelope['tables'] = {}
   const characters = new Set<string>()
@@ -96,7 +130,7 @@ export function exportBackup(db: SqlDatabase, now = Date.now()): BackupEnvelope 
     version: EXPORT_VERSION,
     exportedAt: now,
     characters: [...characters].sort(),
-    tables,
+    tables: stripDeletedMemories(tables),
   }
 }
 
@@ -150,7 +184,7 @@ export function parseBackup(raw: string): BackupEnvelope {
     characters: Array.isArray(envelope.characters)
       ? envelope.characters.filter((id): id is string => typeof id === 'string')
       : [],
-    tables,
+    tables: stripDeletedMemories(tables),
   }
 }
 

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -912,6 +912,37 @@ describe('attachments', () => {
     expect((await response.json() as { error: { code: string } }).error.code).toBe('EMPTY_MESSAGE')
   })
 
+  it('thoroughly deletes server history and attachment bytes', async () => {
+    const { app, database, attachmentsDir } = await createAttachmentApp()
+    const uploaded = await (await upload(app, 'notes.txt', 'text/plain', 'secret notes')).json() as {
+      attachment: { id: string, kind: string, name: string, mimeType: string, size: number }
+    }
+    database.prepare(`
+      INSERT INTO conversations (id, character_id, created_at, updated_at)
+      VALUES ('conv-delete', 'mai', 1, 1), ('conv-keep', 'second', 1, 1)
+    `).run()
+    database.prepare(`
+      INSERT INTO messages (id, conversation_id, role, content, attachments, emotion, created_at, stored_at)
+      VALUES ('msg-delete', 'conv-delete', 'user', '删掉我', ?, NULL, 1, 1),
+             ('msg-keep', 'conv-keep', 'user', '保留我', '[]', NULL, 1, 1)
+    `).run(JSON.stringify([uploaded.attachment]))
+
+    const response = await app.request('/api/v1/conversation', { method: 'DELETE' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      conversations: 1,
+      messages: 1,
+      attachments: 1,
+      attachmentFailures: 0,
+    })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM conversations WHERE character_id = 'mai'").get())
+      .toMatchObject({ count: 0 })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM messages WHERE id = 'msg-keep'").get())
+      .toMatchObject({ count: 1 })
+    await expect(readFile(join(attachmentsDir, 'mai', uploaded.attachment.id))).rejects.toThrow()
+    await expect(readFile(join(attachmentsDir, 'mai', `${uploaded.attachment.id}.json`))).rejects.toThrow()
+  })
+
   it('serves no attachment for a character that owns none', async () => {
     const { app } = await createAttachmentApp()
     const uploaded = await (await upload(app, 'a.txt', 'text/plain', 'hi')).json() as {
@@ -919,5 +950,44 @@ describe('attachments', () => {
     }
     const response = await app.request(`/api/v1/attachments/second/${uploaded.attachment.id}`)
     expect(response.status).toBe(404)
+  })
+})
+
+
+describe('access token', () => {
+  it('requires the configured passphrase for API requests', async () => {
+    const { hub } = await createTestApp()
+    const app = createApp({ hub, accessToken: 'correct horse' })
+
+    const missing = await app.request('/api/v1/health')
+    expect(missing.status).toBe(401)
+    expect((await missing.json() as { error: { code: string } }).error.code)
+      .toBe('ACCESS_TOKEN_REQUIRED')
+
+    const wrong = await app.request('/api/v1/health', {
+      headers: { 'X-Aigirl-Access-Token': 'wrong horse!' },
+    })
+    expect(wrong.status).toBe(401)
+
+    const header = await app.request('/api/v1/health', {
+      headers: { 'X-Aigirl-Access-Token': 'correct horse' },
+    })
+    expect(header.status).toBe(200)
+
+    const bearer = await app.request('/api/v1/health', {
+      headers: { Authorization: 'Bearer correct horse' },
+    })
+    expect(bearer.status).toBe(200)
+
+    const preflight = await app.request('/api/v1/health', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:5173',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'x-aigirl-access-token',
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('X-Aigirl-Access-Token')
   })
 })

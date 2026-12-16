@@ -12,7 +12,7 @@ import dotenv from 'dotenv'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 
-import { parseAppConfig } from './config'
+import { assertAccessTokenForHost, parseAppConfig } from './config'
 
 import type { AppConfig } from './config'
 
@@ -23,8 +23,8 @@ dotenv.config({
 const shellSchema = z.object({
   OPENAI_PROXY_URL: z.string().trim().optional(),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
-  // Loopback by default: the API has no auth and can clear memory, so it must
-  // not be reachable from the local network unless explicitly opted in.
+  // Loopback by default. A non-loopback bind also requires ACCESS_TOKEN,
+  // checked below, because the API can clear memory and spend model quota.
   HOST: z.string().trim().min(1).default('127.0.0.1'),
   // Optional extra dir with a built SPA. The server also serves apps/web/dist
   // when it exists, because on a phone the page has to come from the same
@@ -49,3 +49,5 @@ export const env: AppConfig & ServerShell = {
   host: shell.HOST,
   webDistDir: shell.WEB_DIST_DIR,
 }
+
+assertAccessTokenForHost(env.host, env.accessToken)

@@ -1,3 +1,5 @@
+import { createMemorySuppression } from '../memory/policy'
+
 import type { SqlDatabase } from './types'
 
 const SCHEMA = `
@@ -61,6 +63,22 @@ CREATE INDEX IF NOT EXISTS idx_memories_status
 
 CREATE INDEX IF NOT EXISTS idx_memories_type_level
   ON memories(type, level);
+
+-- Fingerprints of memories the user forgot or rejected. The plaintext is
+-- deleted; these hashes only stop the same fact being learned again.
+CREATE TABLE IF NOT EXISTS memory_suppressions (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  description_fingerprint TEXT NOT NULL,
+  body_fingerprint TEXT NOT NULL,
+  description_token_hashes TEXT NOT NULL,
+  body_token_hashes TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_suppressions_character
+  ON memory_suppressions(character_id, created_at);
 
 
 CREATE TABLE IF NOT EXISTS memory_versions (
@@ -292,5 +310,51 @@ export function prepareDatabase(db: SqlDatabase): void {
     if (!columns.some(column => column.name === 'attachments'))
       db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
     db.exec('PRAGMA user_version = 8')
+  }
+  if (version < 9) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_suppressions (
+        id TEXT PRIMARY KEY,
+        character_id TEXT NOT NULL,
+        description_fingerprint TEXT NOT NULL,
+        body_fingerprint TEXT NOT NULL,
+        description_token_hashes TEXT NOT NULL,
+        body_token_hashes TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_suppressions_character
+        ON memory_suppressions(character_id, created_at);
+    `)
+    // Older builds soft-deleted forgotten/rejected memories and kept their
+    // bodies in memories, memory_versions and backups. Convert each one to a
+    // suppression fingerprint, then remove every plaintext copy.
+    const deleted = db.prepare(`
+      SELECT id, character_id, description, body
+      FROM memories
+      WHERE status = 'deleted'
+    `).all() as Array<{ id: string, character_id: string, description: string, body: string }>
+    for (const row of deleted) {
+      const suppression = createMemorySuppression(row.description, row.body)
+      db.prepare(`
+        INSERT INTO memory_suppressions (
+          id, character_id, description_fingerprint, body_fingerprint,
+          description_token_hashes, body_token_hashes, reason, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'legacy-deleted', ?)
+      `).run(
+        globalThis.crypto.randomUUID(),
+        row.character_id,
+        suppression.descriptionFingerprint,
+        suppression.bodyFingerprint,
+        JSON.stringify(suppression.descriptionTokenHashes),
+        JSON.stringify(suppression.bodyTokenHashes),
+        Date.now(),
+      )
+      db.prepare('DELETE FROM memory_relations WHERE from_memory_id = ? OR to_memory_id = ?')
+        .run(row.id, row.id)
+      db.prepare('DELETE FROM memory_versions WHERE memory_id = ?').run(row.id)
+      db.prepare('DELETE FROM memories WHERE id = ?').run(row.id)
+    }
+    db.exec('PRAGMA user_version = 9')
   }
 }

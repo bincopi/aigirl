@@ -17,26 +17,24 @@ import { CHARACTER_HEADER, resolveRequestRuntime } from './runtime'
 
 import type { AppEnv, CharacterHubLike } from './runtime'
 
+export const ACCESS_TOKEN_HEADER = 'X-Aigirl-Access-Token'
+
+function tokenMatches(actual: string | undefined, expected: string): boolean {
+  if (!actual || actual.length !== expected.length)
+    return false
+  let difference = 0
+  for (let index = 0; index < expected.length; index += 1)
+    difference |= actual.charCodeAt(index) ^ expected.charCodeAt(index)
+  return difference === 0
+}
+
 export function createApp(input: {
   hub: CharacterHubLike
+  accessToken?: string | undefined
 }) {
   const app = new Hono<AppEnv>()
 
   app.use('*', logger())
-
-  /*
-   * Resolve which character a request is about before any route runs.
-   *
-   * The client sends `X-Character-Id` (the picker's selection). Resolving here,
-   * once, means every route reads the same bundle from `c.get('runtime')` and
-   * none of them can accidentally use another card's stores. Server-side
-   * mutable "active character" would make two open tabs fight over one choice;
-   * a per-request header does not.
-   */
-  app.use('/api/*', async (c, next) => {
-    c.set('runtime', resolveRequestRuntime(input.hub, c.req.header(CHARACTER_HEADER)))
-    await next()
-  })
 
   /*
    * The page's own origin in development, plus the ones the Android shell
@@ -55,8 +53,51 @@ export function createApp(input: {
   app.use('/api/*', cors({
     origin: allowedOrigins,
     allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', CHARACTER_HEADER],
+    allowHeaders: ['Content-Type', CHARACTER_HEADER, ACCESS_TOKEN_HEADER, 'Authorization'],
   }))
+
+  /*
+   * Optional API passphrase. CORS preflight carries no credentials and must
+   * pass so the browser can make the real request; every actual API request
+   * needs the token in a header (never the URL, where it would land in logs).
+   */
+  if (input.accessToken) {
+    const expected = input.accessToken
+    app.use('/api/*', async (c, next) => {
+      if (c.req.method === 'OPTIONS') {
+        await next()
+        return
+      }
+      const authorization = c.req.header('Authorization')
+      const bearer = authorization?.startsWith('Bearer ')
+        ? authorization.slice('Bearer '.length)
+        : undefined
+      const supplied = c.req.header(ACCESS_TOKEN_HEADER) ?? bearer
+      if (!tokenMatches(supplied, expected)) {
+        return c.json({
+          error: {
+            code: 'ACCESS_TOKEN_REQUIRED',
+            message: '需要访问口令。请在设置里填写服务端 ACCESS_TOKEN。',
+          },
+        }, 401)
+      }
+      await next()
+    })
+  }
+
+  /*
+   * Resolve which character a request is about before any route runs.
+   *
+   * The client sends `X-Character-Id` (the picker's selection). Resolving here,
+   * once, means every route reads the same bundle from `c.get('runtime')` and
+   * none of them can accidentally use another card's stores. Server-side
+   * mutable "active character" would make two open tabs fight over one choice;
+   * a per-request header does not.
+   */
+  app.use('/api/*', async (c, next) => {
+    c.set('runtime', resolveRequestRuntime(input.hub, c.req.header(CHARACTER_HEADER)))
+    await next()
+  })
 
   app.route('/api/v1/characters', createCharacterListRoute(input.hub))
   app.route('/api/v1', createSystemRoute(input.hub))

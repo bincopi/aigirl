@@ -229,19 +229,14 @@ export class MemoryExtractor {
       const sensitivity = candidate.sensitivity === 'sensitive' || isLifeSensitiveFact(text)
         ? 'sensitive'
         : 'normal'
-      const explicitRemember = /记住|别忘|以后|提醒我|记一下/.test(input.userMessage.content)
-      const reviewProneType = candidate.type === 'profile'
-        || candidate.type === 'state'
-        || candidate.type === 'relationship'
-        || ((candidate.type === 'identity' || candidate.type === 'boundary' || candidate.type === 'promise') && !explicitRemember)
-      const isCandidate = candidate.needsConfirmation
-        || sensitivity === 'sensitive'
-        || confidence < 0.75
-        || reviewProneType
+      const explicitRemember = /记住|别忘|记一下|提醒我|以后记得/.test(input.userMessage.content)
       const level = clampLevel(candidate.level ?? typeDefaults.level)
       const importance = clamp01(candidate.importance ?? typeDefaults.importance)
       const stability = candidate.stability ?? typeDefaults.stability
       const validUntil = parseValidUntil(candidate.validUntil)
+
+      if (await this.options.memoryStore.isSuppressed(description, candidate.body))
+        continue
 
       try {
         await this.options.memoryStore.write({
@@ -249,15 +244,16 @@ export class MemoryExtractor {
           level,
           description,
           body: candidate.body,
-          status: isCandidate ? 'candidate' : 'active',
           confidence,
           importance,
           stability,
           sensitivity,
-          needsConfirmation: isCandidate,
+          needsConfirmation: candidate.needsConfirmation,
           sourceMessageIds: [input.userMessage.id, input.assistantMessage.id],
           tags: candidate.tags,
           validFrom: input.userMessage.createdAt ?? Date.now(),
+          source: 'extractor',
+          explicitUserRequest: explicitRemember,
           ...(validUntil ? { validUntil } : {}),
         })
         existingDescriptions.push(description)
