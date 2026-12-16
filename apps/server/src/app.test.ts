@@ -926,6 +926,15 @@ describe('attachments', () => {
       VALUES ('msg-delete', 'conv-delete', 'user', '删掉我', ?, NULL, 1, 1),
              ('msg-keep', 'conv-keep', 'user', '保留我', '[]', NULL, 1, 1)
     `).run(JSON.stringify([uploaded.attachment]))
+    database.prepare(`
+      INSERT INTO memory_extraction_jobs (
+        id, character_id, idempotency_key, user_message_id, assistant_message_id,
+        source_created_at, payload_json, status, attempts, next_attempt_at,
+        model, saved_count, created_at, updated_at
+      ) VALUES
+        ('job-delete', 'mai', 'key-delete', 'msg-delete', 'a-delete', 1, '{"secret":true}', 'pending', 0, 1, 'test', 0, 1, 1),
+        ('job-keep', 'second', 'key-keep', 'msg-keep', 'a-keep', 1, '{"secret":true}', 'pending', 0, 1, 'test', 0, 1, 1)
+    `).run()
 
     const response = await app.request('/api/v1/conversation', { method: 'DELETE' })
     expect(response.status).toBe(200)
@@ -938,6 +947,10 @@ describe('attachments', () => {
     expect(database.prepare("SELECT COUNT(*) AS count FROM conversations WHERE character_id = 'mai'").get())
       .toMatchObject({ count: 0 })
     expect(database.prepare("SELECT COUNT(*) AS count FROM messages WHERE id = 'msg-keep'").get())
+      .toMatchObject({ count: 1 })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM memory_extraction_jobs WHERE id = 'job-delete'").get())
+      .toMatchObject({ count: 0 })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM memory_extraction_jobs WHERE id = 'job-keep'").get())
       .toMatchObject({ count: 1 })
     await expect(readFile(join(attachmentsDir, 'mai', uploaded.attachment.id))).rejects.toThrow()
     await expect(readFile(join(attachmentsDir, 'mai', `${uploaded.attachment.id}.json`))).rejects.toThrow()

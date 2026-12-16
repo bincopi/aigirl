@@ -2175,6 +2175,34 @@ select:focus-visible {
   white-space: pre-wrap;
 }
 
+.memory-pending-action {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 2px solid rgba(225, 196, 155, 0.55);
+  background: rgba(225, 196, 155, 0.07);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.memory-pending-action strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.memory-evidence {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 2px solid rgba(142, 183, 217, 0.4);
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
 .memory-confidence {
   color: var(--faint);
   font-family: var(--mono);
@@ -2550,4 +2578,16 @@ select:focus-visible {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+
+.memory-temporal {
+  margin-top: 6px;
+  color: var(--muted, #777);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.memory-followup-section {
+  margin-bottom: 16px;
 }

@@ -82,6 +82,15 @@ export function createBackupRoute(hub: CharacterHubLike) {
 
     try {
       const result = await importBackup(c.get('runtime').database, envelope, knownCards(hub))
+      // Imported pending extraction jobs should resume without waiting for
+      // the next restart or chat turn.
+      for (const characterId of result.characters) {
+        if (!hub.availableIds.includes(characterId))
+          continue
+        const extractor = hub.resolve(characterId).memoryExtractor
+        if (typeof extractor.start === 'function')
+          extractor.start()
+      }
       return c.json(result)
     }
     catch (error) {

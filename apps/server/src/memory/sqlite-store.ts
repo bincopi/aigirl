@@ -4,10 +4,14 @@ import type {
   MemoryEntry,
   MemoryInput,
   MemoryListOptions,
+  MemoryPendingAction,
   MemorySearchQuery,
   MemoryStats,
+  MemoryRecurrence,
   MemoryStatus,
   MemoryStore,
+  MemoryTemporalPrecision,
+  MemoryTemporalStatus,
   MemoryType,
   ScoredMemory,
 } from '@aigirl/shared'
@@ -26,6 +30,7 @@ import {
 } from './policy'
 
 import type { MemorySuppression } from './policy'
+import { addRecurrence, DEFAULT_MEMORY_TIMEZONE, isValidTimezone } from './temporal'
 
 interface MemoryRow {
   id: string
@@ -41,8 +46,18 @@ interface MemoryRow {
   sensitivity: string
   needs_confirmation: number
   source_message_ids: string
+  evidence: string | null
+  pending_action: string | null
   valid_from: number | null
   valid_until: number | null
+  event_at: number | null
+  due_at: number | null
+  temporal_status: string | null
+  temporal_expression: string | null
+  temporal_precision: string | null
+  timezone: string | null
+  recurrence_rule: string | null
+  temporal_completed_at: number | null
   last_accessed_at: number | null
   access_count: number
   created_at: number
@@ -94,6 +109,73 @@ function memoryStatus(value: string): MemoryStatus {
   return MEMORY_STATUS_SET.has(value) ? value as MemoryStatus : 'active'
 }
 
+function parsePendingAction(raw: string | null): MemoryPendingAction | undefined {
+  if (!raw)
+    return undefined
+  try {
+    const parsed = JSON.parse(raw) as Partial<MemoryPendingAction>
+    if (!parsed || typeof parsed !== 'object')
+      return undefined
+    if (!['update', 'correct', 'merge', 'conflict'].includes(String(parsed.action)))
+      return undefined
+    return {
+      action: parsed.action as MemoryPendingAction['action'],
+      ...(typeof parsed.targetMemoryId === 'string' && parsed.targetMemoryId
+        ? { targetMemoryId: parsed.targetMemoryId }
+        : {}),
+      relatedMemoryIds: Array.isArray(parsed.relatedMemoryIds)
+        ? parsed.relatedMemoryIds.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 10)
+        : [],
+      ...(typeof parsed.reason === 'string' && parsed.reason.trim()
+        ? { reason: parsed.reason.trim().slice(0, 300) }
+        : {}),
+    }
+  }
+  catch {
+    return undefined
+  }
+}
+
+function temporalStatus(value: string | null): MemoryTemporalStatus | undefined {
+  return value === 'scheduled' || value === 'done' || value === 'cancelled' || value === 'expired'
+    ? value
+    : undefined
+}
+
+function temporalPrecision(value: string | null): MemoryTemporalPrecision | undefined {
+  return value === 'exact' || value === 'day' || value === 'month' || value === 'year' || value === 'approx'
+    ? value
+    : undefined
+}
+
+function parseRecurrence(raw: string | null): MemoryRecurrence | undefined {
+  if (!raw)
+    return undefined
+  try {
+    const parsed = JSON.parse(raw) as Partial<MemoryRecurrence>
+    if (!parsed || !['daily', 'weekly', 'monthly', 'yearly'].includes(String(parsed.frequency)))
+      return undefined
+    return {
+      frequency: parsed.frequency as MemoryRecurrence['frequency'],
+      interval: Math.max(1, Math.min(365, Math.round(Number(parsed.interval) || 1))),
+      ...(typeof parsed.until === 'number' && Number.isFinite(parsed.until) ? { until: parsed.until } : {}),
+    }
+  }
+  catch {
+    return undefined
+  }
+}
+
+function normalizeRecurrence(value: MemoryRecurrence | undefined): MemoryRecurrence | undefined {
+  if (!value || !['daily', 'weekly', 'monthly', 'yearly'].includes(value.frequency))
+    return undefined
+  return {
+    frequency: value.frequency,
+    interval: Math.max(1, Math.min(365, Math.round(value.interval || 1))),
+    ...(typeof value.until === 'number' && Number.isFinite(value.until) ? { until: value.until } : {}),
+  }
+}
+
 function rowToMemory(row: MemoryRow): MemoryEntry {
   return {
     id: row.id,
@@ -109,8 +191,20 @@ function rowToMemory(row: MemoryRow): MemoryEntry {
     sensitivity: row.sensitivity === 'sensitive' ? 'sensitive' : 'normal',
     needsConfirmation: row.needs_confirmation === 1,
     sourceMessageIds: parseStringArray(row.source_message_ids),
+    ...(row.evidence ? { evidence: row.evidence } : {}),
+    ...(parsePendingAction(row.pending_action) ? { pendingAction: parsePendingAction(row.pending_action) } : {}),
     ...(row.valid_from === null ? {} : { validFrom: row.valid_from }),
     ...(row.valid_until === null ? {} : { validUntil: row.valid_until }),
+    ...(row.event_at === null ? {} : { eventAt: row.event_at }),
+    ...(row.due_at === null ? {} : { dueAt: row.due_at }),
+    ...(temporalStatus(row.temporal_status) ? { temporalStatus: temporalStatus(row.temporal_status) } : {}),
+    ...(row.temporal_expression ? { temporalExpression: row.temporal_expression } : {}),
+    ...(temporalPrecision(row.temporal_precision)
+      ? { temporalPrecision: temporalPrecision(row.temporal_precision) }
+      : {}),
+    ...(row.timezone ? { timezone: row.timezone } : {}),
+    ...(parseRecurrence(row.recurrence_rule) ? { recurrence: parseRecurrence(row.recurrence_rule) } : {}),
+    ...(row.temporal_completed_at === null ? {} : { temporalCompletedAt: row.temporal_completed_at }),
     ...(row.last_accessed_at === null ? {} : { lastAccessedAt: row.last_accessed_at }),
     accessCount: row.access_count,
     createdAt: row.created_at,
@@ -281,7 +375,7 @@ function effectiveStability(memory: MemoryEntry): number {
  * retrieved, the fresher it looks, so it keeps winning retrieval forever.
  */
 function freshnessOf(memory: MemoryEntry, now: number): number {
-  const contentTime = memory.validFrom ?? memory.createdAt
+  const contentTime = memory.eventAt ?? memory.validFrom ?? memory.createdAt
   const days = Math.max(0, now - contentTime) / 86_400_000
   return Math.exp(-days / effectiveStability(memory))
 }
@@ -293,21 +387,49 @@ function freshnessOf(memory: MemoryEntry, now: number): number {
  */
 const MIN_REINFORCE_RELEVANCE = 0.15
 
+function isOpenPromise(memory: MemoryEntry): boolean {
+  return memory.type === 'promise' && memory.temporalStatus !== 'done'
+    && memory.temporalStatus !== 'cancelled' && memory.temporalStatus !== 'expired'
+}
+
 function shouldReinforce(memory: MemoryEntry, relevance: number): boolean {
   if (relevance >= MIN_REINFORCE_RELEVANCE)
     return true
-  return memory.level >= 3 || memory.type === 'boundary' || memory.type === 'promise'
+  return memory.level >= 3 || memory.type === 'boundary' || isOpenPromise(memory)
 }
 
-function typeBoost(type: MemoryType): number {
-  if (type === 'boundary' || type === 'promise')
+function typeBoost(memory: MemoryEntry): number {
+  if (memory.type === 'boundary' || isOpenPromise(memory))
     return 0.12
-  if (type === 'identity')
+  if (memory.type === 'identity')
     return 0.08
-  if (type === 'relationship')
+  if (memory.type === 'relationship')
     return 0.06
-  if (type === 'preference')
+  if (memory.type === 'preference')
     return 0.04
+  return 0
+}
+
+/**
+ * Temporal weight: imminent/overdue open items surface for follow-up, while
+ * done/cancelled/expired items remain searchable history without crowding
+ * current facts out of every prompt.
+ */
+function temporalBoost(memory: MemoryEntry, now: number, includeHistory = false): number {
+  if (memory.temporalStatus === 'done' || memory.temporalStatus === 'cancelled'
+    || memory.temporalStatus === 'expired') {
+    return includeHistory ? 0 : -0.18
+  }
+  const target = memory.dueAt ?? memory.eventAt
+  if (!target || memory.temporalStatus !== 'scheduled')
+    return 0
+  const delta = target - now
+  if (delta < 0)
+    return delta >= -7 * 86_400_000 ? 0.16 : 0.06
+  if (delta <= 48 * 3_600_000)
+    return 0.14
+  if (delta <= 7 * 86_400_000)
+    return 0.08
   return 0
 }
 
@@ -335,6 +457,7 @@ export class SqliteMemoryStore implements MemoryStore {
 
   async list(options: MemoryListOptions = {}): Promise<MemoryEntry[]> {
     await this.readyPromise
+    this.refreshTemporalStatusesNow(options.now ?? Date.now())
     const statuses = options.status === undefined
       ? ['active']
       : options.status === 'all'
@@ -363,6 +486,7 @@ export class SqliteMemoryStore implements MemoryStore {
 
   async read(id: string): Promise<MemoryEntry | undefined> {
     await this.readyPromise
+    this.refreshTemporalStatusesNow(Date.now())
     return this.readNow(id)
   }
 
@@ -371,7 +495,7 @@ export class SqliteMemoryStore implements MemoryStore {
     return this.writeNow(input)
   }
 
-  private writeNow(input: MemoryInput): MemoryEntry {
+  writeNow(input: MemoryInput): MemoryEntry {
     // An explicit id may belong to another character. `readNow` is scoped, so
     // the row looks absent here and the INSERT would hit the conflict path and
     // re-parent (i.e. steal) it. A store must only ever touch its own rows.
@@ -413,6 +537,30 @@ export class SqliteMemoryStore implements MemoryStore {
       throw new Error('这类敏感信息不会保存到长期记忆。')
 
     const status = assessment.status
+    const validFrom = input.validFrom ?? existing?.validFrom
+    const validUntil = input.validUntil ?? existing?.validUntil
+    const eventAt = input.eventAt ?? existing?.eventAt
+    const dueAt = input.dueAt ?? existing?.dueAt
+    const recurrence = normalizeRecurrence(input.recurrence ?? existing?.recurrence)
+    const timezone = input.timezone && isValidTimezone(input.timezone)
+      ? input.timezone
+      : existing?.timezone && isValidTimezone(existing.timezone)
+        ? existing.timezone
+        : (eventAt || dueAt || validUntil) && (type === 'event' || type === 'promise' || type === 'state')
+          ? DEFAULT_MEMORY_TIMEZONE
+          : undefined
+    let resolvedTemporalStatus = input.temporalStatus ?? existing?.temporalStatus
+    if (!resolvedTemporalStatus && (eventAt || dueAt || (type === 'state' && validUntil))) {
+      if (type === 'event' && eventAt && eventAt <= now)
+        resolvedTemporalStatus = 'done'
+      else if (type === 'state' && validUntil && validUntil <= now)
+        resolvedTemporalStatus = 'expired'
+      else if (type === 'event' || type === 'promise' || type === 'state')
+        resolvedTemporalStatus = 'scheduled'
+    }
+    const temporalCompletedAt = resolvedTemporalStatus && resolvedTemporalStatus !== 'scheduled'
+      ? input.temporalCompletedAt ?? existing?.temporalCompletedAt ?? now
+      : input.temporalCompletedAt ?? existing?.temporalCompletedAt
     const entry: MemoryEntry = {
       id: existing?.id ?? input.id ?? crypto.randomUUID(),
       type,
@@ -427,8 +575,26 @@ export class SqliteMemoryStore implements MemoryStore {
       sensitivity: assessment.sensitivity,
       needsConfirmation: assessment.needsConfirmation,
       sourceMessageIds: [...new Set(input.sourceMessageIds ?? existing?.sourceMessageIds ?? [])],
-      ...(input.validFrom ?? existing?.validFrom ? { validFrom: input.validFrom ?? existing?.validFrom } : {}),
-      ...(input.validUntil ?? existing?.validUntil ? { validUntil: input.validUntil ?? existing?.validUntil } : {}),
+      ...((input.evidence ?? existing?.evidence)?.trim()
+        ? { evidence: (input.evidence ?? existing?.evidence)?.trim().slice(0, 500) }
+        : {}),
+      ...(input.pendingAction ?? existing?.pendingAction
+        ? { pendingAction: input.pendingAction ?? existing?.pendingAction }
+        : {}),
+      ...(validFrom ? { validFrom } : {}),
+      ...(validUntil ? { validUntil } : {}),
+      ...(eventAt ? { eventAt } : {}),
+      ...(dueAt ? { dueAt } : {}),
+      ...(resolvedTemporalStatus ? { temporalStatus: resolvedTemporalStatus } : {}),
+      ...((input.temporalExpression ?? existing?.temporalExpression)?.trim()
+        ? { temporalExpression: (input.temporalExpression ?? existing?.temporalExpression)?.trim().slice(0, 80) }
+        : {}),
+      ...(input.temporalPrecision ?? existing?.temporalPrecision
+        ? { temporalPrecision: input.temporalPrecision ?? existing?.temporalPrecision }
+        : {}),
+      ...(timezone ? { timezone } : {}),
+      ...(recurrence ? { recurrence } : {}),
+      ...(temporalCompletedAt ? { temporalCompletedAt } : {}),
       ...(existing?.lastAccessedAt ? { lastAccessedAt: existing.lastAccessedAt } : {}),
       accessCount: existing?.accessCount ?? 0,
       createdAt: existing?.createdAt ?? input.createdAt ?? now,
@@ -448,10 +614,12 @@ export class SqliteMemoryStore implements MemoryStore {
       this.db.prepare(`
         INSERT INTO memories (
           id, character_id, type, level, description, body, tags, status, confidence, importance,
-          stability, sensitivity, needs_confirmation, source_message_ids, valid_from,
-          valid_until, last_accessed_at, access_count, created_at, updated_at,
-          superseded_by, version
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          stability, sensitivity, needs_confirmation, source_message_ids, evidence,
+          pending_action, valid_from, valid_until, event_at, due_at,
+          temporal_status, temporal_expression, temporal_precision, timezone,
+          recurrence_rule, temporal_completed_at, last_accessed_at, access_count,
+          created_at, updated_at, superseded_by, version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           type = excluded.type,
           level = excluded.level,
@@ -465,8 +633,18 @@ export class SqliteMemoryStore implements MemoryStore {
           sensitivity = excluded.sensitivity,
           needs_confirmation = excluded.needs_confirmation,
           source_message_ids = excluded.source_message_ids,
+          evidence = excluded.evidence,
+          pending_action = excluded.pending_action,
           valid_from = excluded.valid_from,
           valid_until = excluded.valid_until,
+          event_at = excluded.event_at,
+          due_at = excluded.due_at,
+          temporal_status = excluded.temporal_status,
+          temporal_expression = excluded.temporal_expression,
+          temporal_precision = excluded.temporal_precision,
+          timezone = excluded.timezone,
+          recurrence_rule = excluded.recurrence_rule,
+          temporal_completed_at = excluded.temporal_completed_at,
           last_accessed_at = excluded.last_accessed_at,
           access_count = excluded.access_count,
           updated_at = excluded.updated_at,
@@ -487,8 +665,18 @@ export class SqliteMemoryStore implements MemoryStore {
         entry.sensitivity,
         entry.needsConfirmation ? 1 : 0,
         stringifyArray(entry.sourceMessageIds),
+        entry.evidence ?? null,
+        entry.pendingAction ? JSON.stringify(entry.pendingAction) : null,
         entry.validFrom ?? null,
         entry.validUntil ?? null,
+        entry.eventAt ?? null,
+        entry.dueAt ?? null,
+        entry.temporalStatus ?? null,
+        entry.temporalExpression ?? null,
+        entry.temporalPrecision ?? null,
+        entry.timezone ?? null,
+        entry.recurrence ? JSON.stringify(entry.recurrence) : null,
+        entry.temporalCompletedAt ?? null,
         entry.lastAccessedAt ?? null,
         entry.accessCount,
         entry.createdAt,
@@ -513,10 +701,21 @@ export class SqliteMemoryStore implements MemoryStore {
       status: 'active',
       ...(query.types ? { types: query.types } : {}),
       limit: 500,
-    })).filter(memory => (
-      (!query.levels || query.levels.includes(memory.level))
-      && (!memory.validUntil || memory.validUntil > now)
-    ))
+      now,
+    })).filter(memory => {
+      if (query.levels && !query.levels.includes(memory.level))
+        return false
+      // An expired current state/promise should not be presented as current.
+      // Done events are history and stay searchable by relevance.
+      if (!query.includeTemporalHistory
+        && memory.temporalStatus === 'expired'
+        && memory.type !== 'event')
+        return false
+      if (!query.includeTemporalHistory && memory.validUntil && memory.validUntil <= now
+        && (memory.type === 'state' || memory.type === 'promise'))
+        return false
+      return true
+    })
 
     const scored = memories.map((memory) => {
       const relevance = relevanceOf(queryText, queryTokens, memory)
@@ -527,7 +726,8 @@ export class SqliteMemoryStore implements MemoryStore {
         + memory.confidence * 0.1
         + freshness * 0.15
         + levelWeight * 0.1
-        + typeBoost(memory.type)
+        + typeBoost(memory)
+        + temporalBoost(memory, now, query.includeTemporalHistory)
 
       return { memory, score, relevance, freshness }
     })
@@ -536,13 +736,13 @@ export class SqliteMemoryStore implements MemoryStore {
         || item.relevance > 0
         || item.memory.level >= 3
         || item.memory.type === 'boundary'
-        || item.memory.type === 'promise'
+        || isOpenPromise(item.memory)
       ))
       .sort((left, right) => right.score - left.score)
       .slice(0, query.limit ?? 8)
 
     for (const item of scored) {
-      if (!shouldReinforce(item.memory, item.relevance))
+      if (query.reinforce === false || !shouldReinforce(item.memory, item.relevance))
         continue
       const cap = stabilityCap(item.memory.type)
       this.db.prepare(`
@@ -574,11 +774,34 @@ export class SqliteMemoryStore implements MemoryStore {
         UPDATE memories
         SET status = 'active',
             needs_confirmation = 0,
+            pending_action = NULL,
             confidence = MAX(confidence, 0.85),
             version = version + 1,
             updated_at = ?
         WHERE id = ? AND character_id = ?
       `).run(now, id, this.characterId)
+
+      // A candidate that replaces/conflicts with an old fact only retires the
+      // old one now that the user has accepted the new one. Rejecting the
+      // candidate leaves the old fact untouched.
+      const pending = existing.pendingAction
+      if (pending) {
+        const relation = pending.action === 'correct'
+          ? 'corrects'
+          : pending.action === 'merge'
+            ? 'merged_into'
+            : pending.action === 'conflict'
+              ? 'conflicts_with'
+              : 'supersedes'
+        const oldStatus = pending.action === 'correct' ? 'corrected' : 'superseded'
+        const targets = [...new Set([
+          ...(pending.targetMemoryId ? [pending.targetMemoryId] : []),
+          ...pending.relatedMemoryIds,
+        ])].filter(targetId => targetId !== id)
+        for (const targetId of targets)
+          this.supersedeNow(targetId, id, relation, oldStatus)
+      }
+      this.refreshTemporalStatusesNow(now)
       return this.readNow(id)
     })
   }
@@ -616,6 +839,16 @@ export class SqliteMemoryStore implements MemoryStore {
         needsConfirmation: input.needsConfirmation ?? false,
         sourceMessageIds: input.sourceMessageIds ?? existing.sourceMessageIds,
         tags: input.tags ?? existing.tags,
+        validFrom: input.validFrom ?? existing.validFrom,
+        validUntil: input.validUntil ?? existing.validUntil,
+        eventAt: input.eventAt ?? existing.eventAt,
+        dueAt: input.dueAt ?? existing.dueAt,
+        temporalStatus: input.temporalStatus ?? existing.temporalStatus,
+        temporalExpression: input.temporalExpression ?? existing.temporalExpression,
+        temporalPrecision: input.temporalPrecision ?? existing.temporalPrecision,
+        timezone: input.timezone ?? existing.timezone,
+        recurrence: input.recurrence ?? existing.recurrence,
+        temporalCompletedAt: input.temporalCompletedAt ?? existing.temporalCompletedAt,
       })
 
       this.saveVersion(existing, `correct:${reason}`)
@@ -624,6 +857,7 @@ export class SqliteMemoryStore implements MemoryStore {
         SET status = 'corrected',
             superseded_by = ?,
             needs_confirmation = 0,
+            pending_action = NULL,
             version = version + 1,
             updated_at = ?
         WHERE id = ? AND character_id = ?
@@ -638,6 +872,76 @@ export class SqliteMemoryStore implements MemoryStore {
     })
   }
 
+  async supersede(
+    id: string,
+    replacementId: string,
+    relation: 'supersedes' | 'corrects' | 'merged_into' | 'conflicts_with' = 'supersedes',
+    status: 'superseded' | 'corrected' = 'superseded',
+  ): Promise<boolean> {
+    await this.readyPromise
+    return this.transaction(() => this.supersedeNow(id, replacementId, relation, status))
+  }
+
+  supersedeNow(
+    id: string,
+    replacementId: string,
+    relation: 'supersedes' | 'corrects' | 'merged_into' | 'conflicts_with',
+    status: 'superseded' | 'corrected',
+  ): boolean {
+    if (id === replacementId)
+      return false
+    const existing = this.readNow(id)
+    const replacement = this.readNow(replacementId)
+    if (!existing || !replacement)
+      return false
+    if (existing.status === 'deleted') {
+      this.purgeMemory(existing, 'legacy-deleted')
+      return false
+    }
+    if (existing.status === status && existing.supersededBy === replacementId)
+      return true
+
+    this.saveVersion(existing, `${relation}:${replacementId}`)
+    this.db.prepare(`
+      UPDATE memories
+      SET status = ?,
+          superseded_by = ?,
+          needs_confirmation = 0,
+          pending_action = NULL,
+          valid_until = CASE
+            WHEN valid_until IS NULL OR valid_until > ? THEN ?
+            ELSE valid_until
+          END,
+          temporal_status = CASE
+            WHEN temporal_status = 'scheduled' THEN 'cancelled'
+            ELSE temporal_status
+          END,
+          version = version + 1,
+          updated_at = ?
+      WHERE id = ? AND character_id = ?
+    `).run(
+      status,
+      replacementId,
+      replacement.validFrom ?? replacement.createdAt,
+      replacement.validFrom ?? replacement.createdAt,
+      Date.now(),
+      id,
+      this.characterId,
+    )
+
+    const relationExists = this.db.prepare(`
+      SELECT id FROM memory_relations
+      WHERE from_memory_id = ? AND to_memory_id = ? AND relation_type = ?
+    `).get(id, replacementId, relation) as { id?: string } | undefined
+    if (!relationExists) {
+      this.db.prepare(`
+        INSERT INTO memory_relations (id, from_memory_id, to_memory_id, relation_type, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(crypto.randomUUID(), id, replacementId, relation, Date.now())
+    }
+    return true
+  }
+
   async forget(id: string): Promise<boolean> {
     await this.readyPromise
     const existing = this.readNow(id)
@@ -649,6 +953,10 @@ export class SqliteMemoryStore implements MemoryStore {
 
   async isSuppressed(description: string, body: string): Promise<boolean> {
     await this.readyPromise
+    return this.isSuppressedNow(description, body)
+  }
+
+  isSuppressedNow(description: string, body: string): boolean {
     return this.matchingSuppressions(description, body).length > 0
   }
 
@@ -667,28 +975,284 @@ export class SqliteMemoryStore implements MemoryStore {
       // Clearing memory is a reset, so the derived suppression fingerprints
       // go too rather than remaining as hidden memory-derived data.
       this.db.prepare('DELETE FROM memory_suppressions WHERE character_id = ?').run(this.characterId)
+      // Pending extraction jobs hold copies of recent turns; clearing memory
+      // must not let an old queued turn recreate facts afterwards.
+      const jobsTable = this.db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_extraction_jobs'",
+      ).get() as { name?: string } | undefined
+      if (jobsTable)
+        this.db.prepare('DELETE FROM memory_extraction_jobs WHERE character_id = ?').run(this.characterId)
     })
   }
 
   async stats(): Promise<MemoryStats> {
     await this.readyPromise
+    const now = Date.now()
+    this.refreshTemporalStatusesNow(now)
     const row = this.db.prepare(`
       SELECT
         SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
         SUM(CASE WHEN status = 'candidate' THEN 1 ELSE 0 END) AS candidates,
-        COUNT(*) AS total
+        COUNT(*) AS total,
+        SUM(CASE
+          WHEN status = 'active' AND temporal_status = 'scheduled'
+            AND COALESCE(due_at, event_at) IS NOT NULL
+            AND COALESCE(due_at, event_at) <= ?
+          THEN 1 ELSE 0 END) AS follow_ups
       FROM memories
       WHERE status != 'deleted' AND character_id = ?
-    `).get(this.characterId) as { active?: number | null, candidates?: number | null, total?: number | null } | undefined
+    `).get(now + 7 * 86_400_000, this.characterId) as {
+      active?: number | null
+      candidates?: number | null
+      total?: number | null
+      follow_ups?: number | null
+    } | undefined
 
     return {
       active: Number(row?.active ?? 0),
       candidates: Number(row?.candidates ?? 0),
       total: Number(row?.total ?? 0),
+      followUps: Number(row?.follow_ups ?? 0),
     }
   }
 
-  private transaction<T>(work: () => T): T {
+  async setTemporalStatus(
+    id: string,
+    status: MemoryTemporalStatus,
+    now = Date.now(),
+  ): Promise<MemoryEntry | undefined> {
+    await this.readyPromise
+    const existing = this.readNow(id)
+    if (!existing || existing.status === 'deleted')
+      return undefined
+    return this.transaction(() => {
+      this.saveVersion(existing, `temporal:${status}`)
+      // Completing one occurrence of a recurring item advances it instead of
+      // closing the whole series.
+      if (status === 'done' && existing.recurrence && (existing.dueAt || existing.eventAt)) {
+        const timezone = existing.timezone && isValidTimezone(existing.timezone)
+          ? existing.timezone
+          : DEFAULT_MEMORY_TIMEZONE
+        let dueAt = existing.dueAt
+        let eventAt = existing.eventAt
+        let validFrom = existing.validFrom
+        let validUntil = existing.validUntil
+        let guard = 0
+        while ((dueAt ?? eventAt ?? 0) <= now && guard < 366) {
+          const before = dueAt ?? eventAt as number
+          if (dueAt)
+            dueAt = addRecurrence(dueAt, existing.recurrence, timezone)
+          if (eventAt)
+            eventAt = addRecurrence(eventAt, existing.recurrence, timezone)
+          const delta = (dueAt ?? eventAt as number) - before
+          if (validFrom)
+            validFrom += delta
+          if (validUntil)
+            validUntil += delta
+          guard += 1
+        }
+        const next = dueAt ?? eventAt
+        if (next && (!existing.recurrence.until || next <= existing.recurrence.until)) {
+          this.db.prepare(`
+            UPDATE memories
+            SET due_at = ?, event_at = ?, valid_from = ?, valid_until = ?,
+                temporal_status = 'scheduled', temporal_completed_at = ?,
+                version = version + 1, updated_at = ?
+            WHERE id = ? AND character_id = ?
+          `).run(
+            dueAt ?? null,
+            eventAt ?? null,
+            validFrom ?? null,
+            validUntil ?? null,
+            now,
+            now,
+            id,
+            this.characterId,
+          )
+          return this.readNow(id)
+        }
+      }
+      this.db.prepare(`
+        UPDATE memories
+        SET temporal_status = ?,
+            temporal_completed_at = ?,
+            version = version + 1,
+            updated_at = ?
+        WHERE id = ? AND character_id = ?
+      `).run(
+        status,
+        status === 'scheduled' ? null : now,
+        now,
+        id,
+        this.characterId,
+      )
+      return this.readNow(id)
+    })
+  }
+
+  async followUps(now = Date.now(), limit = 20): Promise<MemoryEntry[]> {
+    await this.readyPromise
+    this.refreshTemporalStatusesNow(now)
+    const rows = this.db.prepare(`
+      SELECT * FROM memories
+      WHERE character_id = ?
+        AND status = 'active'
+        AND temporal_status = 'scheduled'
+        AND COALESCE(due_at, event_at) IS NOT NULL
+        AND COALESCE(due_at, event_at) <= ?
+      ORDER BY COALESCE(due_at, event_at) ASC, importance DESC
+      LIMIT ?
+    `).all(
+      this.characterId,
+      now + 7 * 86_400_000,
+      Math.max(1, Math.min(100, limit)),
+    ) as unknown as MemoryRow[]
+    return rows.map(rowToMemory)
+  }
+
+  async refreshTemporalStatuses(now = Date.now()): Promise<number> {
+    await this.readyPromise
+    return this.refreshTemporalStatusesNow(now)
+  }
+
+  private refreshTemporalStatusesNow(now: number): number {
+    const rows = this.db.prepare(`
+      SELECT * FROM memories
+      WHERE character_id = ?
+        AND status IN ('active', 'candidate')
+        AND temporal_status = 'scheduled'
+        AND (event_at IS NOT NULL OR due_at IS NOT NULL OR valid_until IS NOT NULL)
+    `).all(this.characterId) as unknown as MemoryRow[]
+    let changed = 0
+    for (const row of rows) {
+      const entry = rowToMemory(row)
+      const transition = this.temporalTransition(entry, now)
+      if (!transition)
+        continue
+      this.saveVersion(entry, `temporal:${transition.temporalStatus}`)
+      this.db.prepare(`
+        UPDATE memories
+        SET event_at = ?, due_at = ?, valid_from = ?, valid_until = ?,
+            temporal_status = ?, temporal_completed_at = ?,
+            version = version + 1, updated_at = ?
+        WHERE id = ? AND character_id = ?
+      `).run(
+        transition.eventAt ?? null,
+        transition.dueAt ?? null,
+        transition.validFrom ?? null,
+        transition.validUntil ?? null,
+        transition.temporalStatus,
+        transition.temporalCompletedAt ?? null,
+        now,
+        entry.id,
+        this.characterId,
+      )
+      changed += 1
+    }
+    return changed
+  }
+
+  private temporalTransition(
+    entry: MemoryEntry,
+    now: number,
+  ): {
+    eventAt?: number | undefined
+    dueAt?: number | undefined
+    validFrom?: number | undefined
+    validUntil?: number | undefined
+    temporalStatus: MemoryTemporalStatus
+    temporalCompletedAt?: number | undefined
+  } | undefined {
+    const timezone = entry.timezone && isValidTimezone(entry.timezone)
+      ? entry.timezone
+      : DEFAULT_MEMORY_TIMEZONE
+    const target = entry.dueAt ?? entry.eventAt
+
+    if (entry.recurrence && target && target <= now) {
+      let dueAt = entry.dueAt
+      let eventAt = entry.eventAt
+      let validFrom = entry.validFrom
+      let validUntil = entry.validUntil
+      let guard = 0
+      while ((dueAt ?? eventAt ?? 0) <= now && guard < 366) {
+        const before = dueAt ?? eventAt as number
+        if (dueAt)
+          dueAt = addRecurrence(dueAt, entry.recurrence, timezone)
+        if (eventAt)
+          eventAt = addRecurrence(eventAt, entry.recurrence, timezone)
+        const delta = (dueAt ?? eventAt as number) - before
+        if (validFrom)
+          validFrom += delta
+        if (validUntil)
+          validUntil += delta
+        guard += 1
+      }
+      const next = dueAt ?? eventAt
+      if (next && (!entry.recurrence.until || next <= entry.recurrence.until)) {
+        return {
+          eventAt,
+          dueAt,
+          validFrom,
+          validUntil,
+          temporalStatus: 'scheduled',
+          temporalCompletedAt: entry.temporalCompletedAt,
+        }
+      }
+      return {
+        eventAt: entry.eventAt,
+        dueAt: entry.dueAt,
+        validFrom: entry.validFrom,
+        validUntil: entry.validUntil,
+        temporalStatus: entry.type === 'event' ? 'done' : 'expired',
+        temporalCompletedAt: now,
+      }
+    }
+
+    if (entry.type === 'event' && entry.eventAt) {
+      const grace = entry.validUntil && entry.validUntil > entry.eventAt
+        ? entry.validUntil
+        : entry.eventAt + (entry.temporalPrecision === 'exact' ? 2 * 3_600_000 : 24 * 3_600_000)
+      if (grace <= now) {
+        return {
+          eventAt: entry.eventAt,
+          dueAt: entry.dueAt,
+          validFrom: entry.validFrom,
+          validUntil: entry.validUntil,
+          temporalStatus: 'done',
+          temporalCompletedAt: entry.eventAt,
+        }
+      }
+      return undefined
+    }
+
+    if (entry.validUntil && entry.validUntil <= now
+      && (entry.type === 'state' || entry.type === 'promise' || entry.type === 'other')) {
+      return {
+        eventAt: entry.eventAt,
+        dueAt: entry.dueAt,
+        validFrom: entry.validFrom,
+        validUntil: entry.validUntil,
+        temporalStatus: 'expired',
+        temporalCompletedAt: entry.validUntil,
+      }
+    }
+
+    // An overdue promise stays in the follow-up queue for a while; it is not
+    // silently marked done. After 30 days it stops masquerading as current.
+    if (entry.type === 'promise' && entry.dueAt && entry.dueAt < now - 30 * 86_400_000) {
+      return {
+        eventAt: entry.eventAt,
+        dueAt: entry.dueAt,
+        validFrom: entry.validFrom,
+        validUntil: entry.validUntil,
+        temporalStatus: 'expired',
+        temporalCompletedAt: now,
+      }
+    }
+    return undefined
+  }
+
+  transaction<T>(work: () => T): T {
     if (this.transactionDepth > 0)
       return work()
     this.db.exec('BEGIN IMMEDIATE')
@@ -783,7 +1347,7 @@ export class SqliteMemoryStore implements MemoryStore {
     )
   }
 
-  private readNow(id: string): MemoryEntry | undefined {
+  readNow(id: string): MemoryEntry | undefined {
     const row = this.db.prepare('SELECT * FROM memories WHERE id = ? AND character_id = ?')
       .get(id, this.characterId) as unknown as MemoryRow | undefined
     return row ? rowToMemory(row) : undefined
@@ -889,10 +1453,12 @@ export class SqliteMemoryStore implements MemoryStore {
     this.db.prepare(`
       INSERT OR IGNORE INTO memories (
         id, character_id, type, level, description, body, tags, status, confidence, importance,
-        stability, sensitivity, needs_confirmation, source_message_ids, valid_from,
-        valid_until, last_accessed_at, access_count, created_at, updated_at,
-        superseded_by, version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        stability, sensitivity, needs_confirmation, source_message_ids, evidence,
+        pending_action, valid_from, valid_until, event_at, due_at,
+        temporal_status, temporal_expression, temporal_precision, timezone,
+        recurrence_rule, temporal_completed_at, last_accessed_at, access_count,
+        created_at, updated_at, superseded_by, version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       entry.id,
       characterId,
@@ -908,8 +1474,18 @@ export class SqliteMemoryStore implements MemoryStore {
       entry.sensitivity,
       entry.needsConfirmation ? 1 : 0,
       stringifyArray(entry.sourceMessageIds),
+      entry.evidence ?? null,
+      entry.pendingAction ? JSON.stringify(entry.pendingAction) : null,
       entry.validFrom ?? null,
       entry.validUntil ?? null,
+      entry.eventAt ?? null,
+      entry.dueAt ?? null,
+      entry.temporalStatus ?? null,
+      entry.temporalExpression ?? null,
+      entry.temporalPrecision ?? null,
+      entry.timezone ?? null,
+      entry.recurrence ? JSON.stringify(entry.recurrence) : null,
+      entry.temporalCompletedAt ?? null,
       entry.lastAccessedAt ?? null,
       entry.accessCount,
       entry.createdAt,

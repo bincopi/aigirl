@@ -24,6 +24,7 @@ import {
   isSensitiveFact,
   parseSummaryPayload,
 } from './summary'
+import { parseChineseTemporal } from '../memory/temporal'
 
 export interface ContextCompactionInput {
   messages: ChatHistoryMessage[]
@@ -207,6 +208,7 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       factsSaved += await this.saveFacts(
         payload.facts,
         batch.map(message => message.key),
+        Math.max(...batch.map(message => message.createdAt ?? 0)) || Date.now(),
       )
       remaining = remaining.slice(batch.length)
       batches += 1
@@ -296,8 +298,14 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
   }
 
   private async saveFacts(
-    facts: Array<{ description: string, body: string }>,
+    facts: Array<{
+      description: string
+      body: string
+      type?: 'identity' | 'preference' | 'event' | 'relationship' | 'boundary' | 'promise' | 'profile' | 'state' | 'other'
+      temporalExpression?: string | null | undefined
+    }>,
     sourceMessageIds: string[],
+    referenceTime = Date.now(),
   ): Promise<number> {
     if (facts.length === 0)
       return 0
@@ -322,18 +330,33 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
         continue
 
       try {
+        const type = fact.type ?? 'other'
+        const temporal = parseChineseTemporal(
+          fact.temporalExpression || `${description}\n${body}`,
+          referenceTime,
+          { type },
+        )
         await this.options.memoryStore.write({
-          type: 'other',
-          level: 2,
+          type,
+          level: type === 'promise' || type === 'boundary' ? 3 : 2,
           description,
           body,
           status: 'candidate',
           confidence: 0.7,
-          importance: 0.5,
-          stability: 90,
+          importance: type === 'promise' ? 0.9 : 0.5,
+          stability: type === 'promise' ? 365 : 90,
           sensitivity: isLifeSensitiveFact(`${description}\n${body}`) ? 'sensitive' : 'normal',
           needsConfirmation: true,
           sourceMessageIds,
+          ...(temporal?.validFrom ? { validFrom: temporal.validFrom } : {}),
+          ...(temporal?.validUntil ? { validUntil: temporal.validUntil } : {}),
+          ...(temporal?.eventAt ? { eventAt: temporal.eventAt } : {}),
+          ...(temporal?.dueAt ? { dueAt: temporal.dueAt } : {}),
+          ...(temporal?.temporalStatus ? { temporalStatus: temporal.temporalStatus } : {}),
+          ...(temporal?.temporalExpression ? { temporalExpression: temporal.temporalExpression } : {}),
+          ...(temporal?.temporalPrecision ? { temporalPrecision: temporal.temporalPrecision } : {}),
+          ...(temporal?.timezone ? { timezone: temporal.timezone } : {}),
+          ...(temporal?.recurrence ? { recurrence: temporal.recurrence } : {}),
           source: 'compactor',
         })
         descriptions.push(description)

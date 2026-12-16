@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { openDatabase } from '../db/database'
+import { prepareDatabase } from '../db/schema'
 import { SqliteMemoryStore } from './sqlite-store'
 
 const temporaryDirectories: string[] = []
@@ -60,6 +61,33 @@ describe('SqliteMemoryStore', () => {
     databases.push(reopenedDb)
     const reopenedStore = new SqliteMemoryStore(reopenedDb)
     expect((await reopenedStore.list())[0]?.description).toContain('冰的')
+  })
+
+  it('migrates a v9 database to extraction jobs and pending actions', async () => {
+    const { database, store } = await createStore()
+    const entry = await store.write({
+      type: 'preference',
+      description: '喜欢乌龙茶',
+      body: '用户喜欢乌龙茶。',
+      status: 'active',
+      source: 'manual',
+    })
+    database.exec(`
+      DROP TABLE memory_extraction_jobs;
+      ALTER TABLE memories DROP COLUMN evidence;
+      ALTER TABLE memories DROP COLUMN pending_action;
+      PRAGMA user_version = 9;
+    `)
+
+    prepareDatabase(database)
+
+    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 11 })
+    const columns = database.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    expect(columns.map(column => column.name)).toEqual(expect.arrayContaining(['evidence', 'pending_action', 'event_at', 'due_at', 'temporal_status']))
+    expect(database.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_extraction_jobs'",
+    ).get()).toMatchObject({ name: 'memory_extraction_jobs' })
+    expect(await store.read(entry.id)).toMatchObject({ description: '喜欢乌龙茶' })
   })
 
   it('keeps candidates out of retrieval until confirmed', async () => {
@@ -529,4 +557,88 @@ describe('character isolation', () => {
     const mai = new SqliteMemoryStore(database, { characterId: 'mai' })
     expect((await mai.list()).map(entry => entry.id)).toEqual(['legacy-mai-1'])
   })
+  it('transitions temporal status, follows up, and downweights completed promises', async () => {
+    const { store } = await createStore()
+    const now = Date.parse('2026-12-13T12:00:00+08:00')
+    const day = 86_400_000
+    const open = await store.write({
+      type: 'promise',
+      level: 3,
+      description: '明天交房租',
+      body: '用户明天要交房租。',
+      status: 'active',
+      source: 'manual',
+      dueAt: now + day,
+      temporalStatus: 'scheduled',
+      temporalExpression: '明天',
+      timezone: 'Asia/Shanghai',
+    })
+    const done = await store.write({
+      type: 'promise',
+      level: 3,
+      description: '上周交房租',
+      body: '用户上周已经交过房租。',
+      status: 'active',
+      source: 'manual',
+      dueAt: now - 7 * day,
+      temporalStatus: 'done',
+      temporalCompletedAt: now - 7 * day,
+    })
+    const event = await store.write({
+      type: 'event',
+      description: '昨天面试',
+      body: '用户昨天去面试了。',
+      status: 'active',
+      source: 'manual',
+      eventAt: now - day,
+      validFrom: now - day,
+      temporalStatus: 'scheduled',
+      temporalPrecision: 'day',
+    })
+    const state = await store.write({
+      type: 'state',
+      description: '这周出差',
+      body: '用户这周在出差。',
+      status: 'active',
+      source: 'manual',
+      validFrom: now - day,
+      validUntil: now - 1000,
+      temporalStatus: 'scheduled',
+    })
+
+    expect((await store.followUps(now)).map(entry => entry.id)).toEqual([open.id])
+    expect((await store.read(event.id))?.temporalStatus).toBe('done')
+    expect((await store.read(state.id))?.temporalStatus).toBe('expired')
+
+    const results = await store.search({ text: '房租', now, limit: 10, reinforce: false })
+    expect(results[0]?.memory.id).toBe(open.id)
+    expect(results.find(item => item.memory.id === done.id)?.score)
+      .toBeLessThan(results[0]?.score ?? 0)
+
+    const completed = await store.setTemporalStatus(open.id, 'done', now)
+    expect(completed?.temporalStatus).toBe('done')
+    expect(await store.followUps(now)).toEqual([])
+  })
+
+  it('advances recurring reminders instead of closing the series', async () => {
+    const { store } = await createStore()
+    const now = Date.parse('2026-12-18T21:00:00+08:00')
+    const entry = await store.write({
+      type: 'promise',
+      description: '每周五复盘',
+      body: '用户希望每周五晚上八点复盘。',
+      status: 'active',
+      source: 'manual',
+      dueAt: Date.parse('2026-12-18T20:00:00+08:00'),
+      temporalStatus: 'scheduled',
+      recurrence: { frequency: 'weekly', interval: 1 },
+      timezone: 'Asia/Shanghai',
+    })
+
+    expect(await store.refreshTemporalStatuses(now)).toBe(1)
+    const advanced = await store.read(entry.id)
+    expect(advanced?.temporalStatus).toBe('scheduled')
+    expect(advanced?.dueAt).toBe(Date.parse('2026-12-25T20:00:00+08:00'))
+  })
+
 })

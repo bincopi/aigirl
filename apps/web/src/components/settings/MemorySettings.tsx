@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Pencil, Plus, ShieldAlert, Trash2 } from 'lucide-react'
 
-import type { MemoryEntry, MemoryStatus, MemoryType } from '@aigirl/shared'
+import type {
+  MemoryEntry,
+  MemoryStatus,
+  MemoryTemporalStatus,
+  MemoryType,
+} from '@aigirl/shared'
 
 import { useMemoryStore } from '../../store/useMemoryStore'
 
@@ -43,13 +48,56 @@ const statusLabels: Record<MemoryStatus, string> = {
   deleted: '已遗忘',
 }
 
-function formatDate(value: number) {
+const temporalStatusLabels: Record<MemoryTemporalStatus, string> = {
+  scheduled: '待发生',
+  done: '已完成',
+  cancelled: '已取消',
+  expired: '已过期',
+}
+
+const pendingActionLabels = {
+  update: '确认后将替代旧记忆',
+  correct: '确认后将纠正旧记忆',
+  merge: '确认后将合并旧记忆',
+  conflict: '与已有记忆冲突，确认后以这条为准',
+} as const
+
+function formatDate(value: number, timezone?: string) {
   return new Intl.DateTimeFormat('zh-CN', {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    ...(timezone ? { timeZone: timezone } : {}),
   }).format(new Date(value))
+}
+
+function temporalLine(entry: MemoryEntry): string | undefined {
+  const parts: string[] = []
+  if (entry.temporalStatus)
+    parts.push(temporalStatusLabels[entry.temporalStatus])
+  if (entry.dueAt) {
+    const overdue = entry.temporalStatus === 'scheduled' && entry.dueAt < Date.now()
+    parts.push(`${overdue ? '已逾期' : '到期'} ${formatDate(entry.dueAt, entry.timezone)}`)
+  }
+  else if (entry.eventAt) {
+    parts.push(`事件 ${formatDate(entry.eventAt, entry.timezone)}`)
+  }
+  else if (entry.validUntil && entry.type === 'state') {
+    parts.push(`有效至 ${formatDate(entry.validUntil, entry.timezone)}`)
+  }
+  if (entry.recurrence) {
+    const unit = { daily: '天', weekly: '周', monthly: '月', yearly: '年' }[entry.recurrence.frequency]
+    parts.push(entry.recurrence.interval > 1 ? `每${entry.recurrence.interval}${unit}` : `每${unit}`)
+  }
+  if (entry.temporalExpression)
+    parts.push(`原话“${entry.temporalExpression}”`)
+  return parts.length ? parts.join(' · ') : undefined
+}
+
+function TemporalLine({ entry }: { entry: MemoryEntry }) {
+  const line = temporalLine(entry)
+  return line ? <div className="memory-temporal">{line}</div> : null
 }
 
 function MemoryBadges({ entry }: { entry: MemoryEntry }) {
@@ -58,6 +106,11 @@ function MemoryBadges({ entry }: { entry: MemoryEntry }) {
       <span className={`memory-badge status-${entry.status}`}>{statusLabels[entry.status]}</span>
       <span className="memory-badge">{typeLabels[entry.type]}</span>
       <span className="memory-badge">{levelLabels[entry.level]}</span>
+      {entry.temporalStatus && (
+        <span className={`memory-badge temporal-${entry.temporalStatus}`}>
+          {temporalStatusLabels[entry.temporalStatus]}
+        </span>
+      )}
       {entry.sensitivity === 'sensitive' && (
         <span className="memory-badge is-sensitive">
           <ShieldAlert size={10} />
@@ -77,6 +130,7 @@ export function MemorySettings() {
   const confirm = useMemoryStore(state => state.confirm)
   const reject = useMemoryStore(state => state.reject)
   const remove = useMemoryStore(state => state.remove)
+  const setTemporalStatus = useMemoryStore(state => state.setTemporalStatus)
   const clear = useMemoryStore(state => state.clear)
   const [draft, setDraft] = useState<Draft>(emptyDraft)
   const [saving, setSaving] = useState(false)
@@ -88,6 +142,11 @@ export function MemorySettings() {
   const candidates = entries.filter(entry => entry.status === 'candidate')
   const active = entries.filter(entry => entry.status === 'active')
   const history = entries.filter(entry => entry.status === 'corrected' || entry.status === 'superseded')
+  const followUps = active
+    .filter(entry => entry.temporalStatus === 'scheduled'
+      && (entry.dueAt ?? entry.eventAt)
+      && (entry.dueAt ?? entry.eventAt as number) <= Date.now() + 7 * 86_400_000)
+    .sort((a, b) => (a.dueAt ?? a.eventAt ?? 0) - (b.dueAt ?? b.eventAt ?? 0))
 
   async function submit() {
     if (!draft.body.trim() || saving)
@@ -144,10 +203,43 @@ export function MemorySettings() {
           <strong>{history.length} 条</strong>
         </div>
         <div>
-          <span>存储</span>
-          <strong>SQLite</strong>
+          <span>待跟进</span>
+          <strong>{followUps.length} 条</strong>
         </div>
       </div>
+
+      {followUps.length > 0 && (
+        <div className="memory-followup-section">
+          <div className="memory-section-title">
+            <span>待跟进</span>
+            <small>已逾期或未来 7 天内到期</small>
+          </div>
+          {followUps.map(entry => (
+            <article key={entry.id} className="memory-candidate">
+              <MemoryBadges entry={entry} />
+              <strong>{entry.description || entry.body.slice(0, 40)}</strong>
+              <p>{entry.body}</p>
+              <TemporalLine entry={entry} />
+              <div className="memory-candidate-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => void setTemporalStatus(entry.id, 'done')}
+                >
+                  标记完成
+                </button>
+                <button
+                  type="button"
+                  className="outline-button"
+                  onClick={() => void setTemporalStatus(entry.id, 'cancelled')}
+                >
+                  已取消
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
 
       {candidates.length > 0 && (
         <div className="memory-candidate-section">
@@ -155,11 +247,27 @@ export function MemorySettings() {
             <span>她不确定要不要记住</span>
             <small>确认后才会进入回答上下文</small>
           </div>
-          {candidates.map(entry => (
+          {candidates.map((entry) => {
+            const pending = entry.pendingAction
+            const target = pending?.targetMemoryId
+              ? entries.find(item => item.id === pending.targetMemoryId)
+              : undefined
+            return (
             <article key={entry.id} className="memory-candidate">
               <MemoryBadges entry={entry} />
               <strong>{entry.description || entry.body.slice(0, 40)}</strong>
               <p>{entry.body}</p>
+              <TemporalLine entry={entry} />
+              {pending && (
+                <div className="memory-pending-action">
+                  <strong>{pendingActionLabels[pending.action]}</strong>
+                  {target && <span>旧记忆：{target.description || target.body.slice(0, 60)}</span>}
+                  {pending.reason && <span>{pending.reason}</span>}
+                </div>
+              )}
+              {entry.evidence && (
+                <blockquote className="memory-evidence">“{entry.evidence}”</blockquote>
+              )}
               <div className="memory-confidence">
                 置信度 {Math.round(entry.confidence * 100)}% · 重要性 {Math.round(entry.importance * 100)}%
               </div>
@@ -176,7 +284,8 @@ export function MemorySettings() {
                 </button>
               </div>
             </article>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -257,7 +366,23 @@ export function MemorySettings() {
               <span>{formatDate(entry.updatedAt)}</span>
             </div>
             <p>{entry.body}</p>
+            <TemporalLine entry={entry} />
             <div className="memory-item-actions">
+              {entry.temporalStatus === 'scheduled' && (
+                <>
+                  <button type="button" onClick={() => void setTemporalStatus(entry.id, 'done')}>
+                    标记完成
+                  </button>
+                  <button type="button" onClick={() => void setTemporalStatus(entry.id, 'cancelled')}>
+                    已取消
+                  </button>
+                </>
+              )}
+              {entry.temporalStatus && entry.temporalStatus !== 'scheduled' && (
+                <button type="button" onClick={() => void setTemporalStatus(entry.id, 'scheduled')}>
+                  重新打开
+                </button>
+              )}
               <button type="button" onClick={() => editEntry(entry)}>
                 <Pencil size={13} />
                 编辑
@@ -289,6 +414,7 @@ export function MemorySettings() {
                 <span>{formatDate(entry.updatedAt)}</span>
               </div>
               <p>{entry.body}</p>
+              <TemporalLine entry={entry} />
             </article>
           ))}
         </details>

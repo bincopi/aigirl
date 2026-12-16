@@ -14,7 +14,8 @@
  * which matters for a file the user is about to copy by hand.
  *
  * What travels: memories with their version history, suppression fingerprints
- * for forgotten/rejected facts (never their plaintext), the relationship and
+ * for forgotten/rejected facts (never their plaintext), pending extraction
+ * jobs (completed jobs have their copied payload cleared), the relationship and
  * character state, the conversation and its messages, the life simulation
  * (clock, days, events, threads, share queue). What does not: attachments —
  * the desktop keeps none of this machine's messages they reference, and the
@@ -39,6 +40,7 @@ const TABLES = [
   'memory_versions',
   'memory_relations',
   'memory_suppressions',
+  'memory_extraction_jobs',
   'character_state',
   'relationship_state',
   'relationship_shifts',

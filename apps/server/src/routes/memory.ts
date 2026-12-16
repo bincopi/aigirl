@@ -1,7 +1,12 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { MEMORY_TYPES } from '@aigirl/shared'
+import {
+  MEMORY_RECURRENCE_FREQUENCIES,
+  MEMORY_TEMPORAL_PRECISIONS,
+  MEMORY_TEMPORAL_STATUSES,
+  MEMORY_TYPES,
+} from '@aigirl/shared'
 
 import type { MemoryStatus, MemoryType } from '@aigirl/shared'
 import type { AppEnv } from '../runtime'
@@ -22,14 +27,34 @@ const memoryWriteSchema = z.object({
   sourceMessageIds: z.array(z.string()).max(20).optional(),
   validFrom: z.number().int().nonnegative().optional(),
   validUntil: z.number().int().nonnegative().optional(),
+  eventAt: z.number().int().nonnegative().optional(),
+  dueAt: z.number().int().nonnegative().optional(),
+  temporalStatus: z.enum(MEMORY_TEMPORAL_STATUSES).optional(),
+  temporalExpression: z.string().trim().max(80).optional(),
+  temporalPrecision: z.enum(MEMORY_TEMPORAL_PRECISIONS).optional(),
+  timezone: z.string().trim().max(64).optional(),
+  recurrence: z.object({
+    frequency: z.enum(MEMORY_RECURRENCE_FREQUENCIES),
+    interval: z.number().int().min(1).max(365),
+    until: z.number().int().nonnegative().optional(),
+  }).optional(),
 })
 
-const correctionSchema = z.object({
-  description: z.string().trim().max(150).default(''),
-  body: z.string().trim().min(1).max(2000),
+const correctionSchema = memoryWriteSchema.omit({
+  id: true,
+  status: true,
+  confidence: true,
+  importance: true,
+  stability: true,
+  sensitivity: true,
+  needsConfirmation: true,
+  sourceMessageIds: true,
+}).extend({
   reason: z.string().trim().max(300).optional(),
-  type: z.enum(MEMORY_TYPES).optional(),
-  level: z.number().int().min(0).max(3).transform(value => value as 0 | 1 | 2 | 3).optional(),
+})
+
+const temporalStatusSchema = z.object({
+  status: z.enum(MEMORY_TEMPORAL_STATUSES),
 })
 
 const QUERYABLE_STATUSES = ['candidate', 'active', 'superseded', 'corrected'] as const
@@ -62,6 +87,13 @@ export function createMemoryRoute() {
 
   route.get('/stats', async (c) => {
     return c.json(await c.get('runtime').memoryStore.stats())
+  })
+
+  route.get('/follow-ups', async (c) => {
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? 20)))
+    return c.json({
+      entries: await c.get('runtime').memoryStore.followUps(Date.now(), limit),
+    })
   })
 
   route.post('/', async (c) => {
@@ -123,10 +155,39 @@ export function createMemoryRoute() {
         body: parsed.data.body,
         ...(parsed.data.type ? { type: parsed.data.type } : {}),
         ...(parsed.data.level !== undefined ? { level: parsed.data.level as 0 | 1 | 2 | 3 } : {}),
+        ...(parsed.data.tags ? { tags: parsed.data.tags } : {}),
+        ...(parsed.data.validFrom ? { validFrom: parsed.data.validFrom } : {}),
+        ...(parsed.data.validUntil ? { validUntil: parsed.data.validUntil } : {}),
+        ...(parsed.data.eventAt ? { eventAt: parsed.data.eventAt } : {}),
+        ...(parsed.data.dueAt ? { dueAt: parsed.data.dueAt } : {}),
+        ...(parsed.data.temporalStatus ? { temporalStatus: parsed.data.temporalStatus } : {}),
+        ...(parsed.data.temporalExpression ? { temporalExpression: parsed.data.temporalExpression } : {}),
+        ...(parsed.data.temporalPrecision ? { temporalPrecision: parsed.data.temporalPrecision } : {}),
+        ...(parsed.data.timezone ? { timezone: parsed.data.timezone } : {}),
+        ...(parsed.data.recurrence ? { recurrence: parsed.data.recurrence } : {}),
         source: 'manual',
         allowSuppressed: true,
       },
       parsed.data.reason || 'user correction',
+    )
+    return entry
+      ? c.json({ entry })
+      : c.json({ error: { code: 'MEMORY_NOT_FOUND', message: '没有找到这条记忆。' } }, 404)
+  })
+
+  route.post('/:id/temporal', async (c) => {
+    const parsed = temporalStatusSchema.safeParse(await c.req.json().catch(() => undefined))
+    if (!parsed.success) {
+      return c.json({
+        error: {
+          code: 'INVALID_TEMPORAL_STATUS',
+          message: '时间状态不正确。',
+        },
+      }, 400)
+    }
+    const entry = await c.get('runtime').memoryStore.setTemporalStatus(
+      c.req.param('id'),
+      parsed.data.status,
     )
     return entry
       ? c.json({ entry })

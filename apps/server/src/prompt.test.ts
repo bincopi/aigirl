@@ -88,7 +88,7 @@ describe('buildSystemPrompt', () => {
       }],
     })
 
-    expect(prompt).toContain('[event L1 @11/25]')
+    expect(prompt).toContain('[event L1 @11/25 10:00]')
   })
 
   it('injects relationship tone without exposing the system', () => {

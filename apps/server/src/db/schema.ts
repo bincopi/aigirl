@@ -48,8 +48,18 @@ CREATE TABLE IF NOT EXISTS memories (
   sensitivity TEXT NOT NULL,
   needs_confirmation INTEGER NOT NULL,
   source_message_ids TEXT NOT NULL,
+  evidence TEXT,
+  pending_action TEXT,
   valid_from INTEGER,
   valid_until INTEGER,
+  event_at INTEGER,
+  due_at INTEGER,
+  temporal_status TEXT,
+  temporal_expression TEXT,
+  temporal_precision TEXT,
+  timezone TEXT,
+  recurrence_rule TEXT,
+  temporal_completed_at INTEGER,
   last_accessed_at INTEGER,
   access_count INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
@@ -63,6 +73,9 @@ CREATE INDEX IF NOT EXISTS idx_memories_status
 
 CREATE INDEX IF NOT EXISTS idx_memories_type_level
   ON memories(type, level);
+
+CREATE INDEX IF NOT EXISTS idx_memories_temporal
+  ON memories(character_id, temporal_status, due_at, event_at);
 
 -- Fingerprints of memories the user forgot or rejected. The plaintext is
 -- deleted; these hashes only stop the same fact being learned again.
@@ -79,6 +92,35 @@ CREATE TABLE IF NOT EXISTS memory_suppressions (
 
 CREATE INDEX IF NOT EXISTS idx_memory_suppressions_character
   ON memory_suppressions(character_id, created_at);
+
+-- Durable post-turn extraction queue. A job is written before the model is
+-- called, so closing the app or a bad model response cannot silently lose the
+-- turn. Payload/result text is cleared once the job completes; only retry
+-- metadata remains. The idempotency key makes re-enqueueing one turn a no-op.
+CREATE TABLE IF NOT EXISTS memory_extraction_jobs (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  user_message_id TEXT NOT NULL,
+  assistant_message_id TEXT NOT NULL,
+  source_created_at INTEGER NOT NULL,
+  payload_json TEXT,
+  result_json TEXT,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL,
+  lease_until INTEGER,
+  model TEXT NOT NULL,
+  last_error TEXT,
+  saved_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  UNIQUE(character_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_extraction_jobs_due
+  ON memory_extraction_jobs(character_id, status, next_attempt_at, created_at);
 
 
 CREATE TABLE IF NOT EXISTS memory_versions (
@@ -356,5 +398,78 @@ export function prepareDatabase(db: SqlDatabase): void {
       db.prepare('DELETE FROM memories WHERE id = ?').run(row.id)
     }
     db.exec('PRAGMA user_version = 9')
+  }
+  if (version < 10) {
+    const memoryColumns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    if (!memoryColumns.some(column => column.name === 'evidence'))
+      db.exec('ALTER TABLE memories ADD COLUMN evidence TEXT')
+    if (!memoryColumns.some(column => column.name === 'pending_action'))
+      db.exec('ALTER TABLE memories ADD COLUMN pending_action TEXT')
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_extraction_jobs (
+        id TEXT PRIMARY KEY,
+        character_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        user_message_id TEXT NOT NULL,
+        assistant_message_id TEXT NOT NULL,
+        source_created_at INTEGER NOT NULL,
+        payload_json TEXT,
+        result_json TEXT,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        lease_until INTEGER,
+        model TEXT NOT NULL,
+        last_error TEXT,
+        saved_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        UNIQUE(character_id, idempotency_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_extraction_jobs_due
+        ON memory_extraction_jobs(character_id, status, next_attempt_at, created_at);
+    `)
+    db.exec('PRAGMA user_version = 10')
+  }
+  if (version < 11) {
+    const memoryColumns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    const additions: Array<[string, string]> = [
+      ['event_at', 'INTEGER'],
+      ['due_at', 'INTEGER'],
+      ['temporal_status', 'TEXT'],
+      ['temporal_expression', 'TEXT'],
+      ['temporal_precision', 'TEXT'],
+      ['timezone', 'TEXT'],
+      ['recurrence_rule', 'TEXT'],
+      ['temporal_completed_at', 'INTEGER'],
+    ]
+    for (const [column, type] of additions) {
+      if (!memoryColumns.some(item => item.name === column))
+        db.exec(`ALTER TABLE memories ADD COLUMN ${column} ${type}`)
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_memories_temporal
+        ON memories(character_id, temporal_status, due_at, event_at);
+      -- Best-effort backfill: old valid_from was usually the message time, so
+      -- only use it as an event time for event memories. Promises use an
+      -- existing valid_until as their due time when one was recorded.
+      UPDATE memories
+      SET event_at = COALESCE(event_at, valid_from),
+          temporal_status = COALESCE(temporal_status, 'scheduled'),
+          timezone = COALESCE(timezone, 'Asia/Shanghai')
+      WHERE type = 'event' AND status IN ('active', 'candidate');
+      UPDATE memories
+      SET due_at = COALESCE(due_at, valid_until),
+          temporal_status = COALESCE(temporal_status, 'scheduled'),
+          timezone = COALESCE(timezone, 'Asia/Shanghai')
+      WHERE type = 'promise' AND status IN ('active', 'candidate');
+      UPDATE memories
+      SET temporal_status = COALESCE(temporal_status, 'scheduled'),
+          timezone = COALESCE(timezone, 'Asia/Shanghai')
+      WHERE type = 'state' AND status IN ('active', 'candidate')
+        AND valid_until IS NOT NULL;
+    `)
+    db.exec('PRAGMA user_version = 11')
   }
 }

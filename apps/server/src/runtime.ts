@@ -198,8 +198,10 @@ export class CharacterHub implements CharacterHubLike {
 
   /** Speech services own Edge sockets / Azure token caches; close them all. */
   close(): void {
-    for (const runtime of this.runtimes.values())
+    for (const runtime of this.runtimes.values()) {
+      runtime.memoryExtractor.close()
       runtime.speech.close()
+    }
   }
 
   private create(character: CharacterCard): CharacterRuntime {
@@ -230,7 +232,10 @@ export class CharacterHub implements CharacterHubLike {
       maxCandidates: config.memoryExtractionMaxCandidates,
       relationshipStore,
       characterId: character.id,
+      database: this.database,
     })
+    // Resume extraction jobs a previous process left pending/running.
+    memoryExtractor.start()
     const speech = new SpeechService({
       provider: config.ttsProvider,
       defaultVoice: config.ttsVoice || character.defaultVoice || '',

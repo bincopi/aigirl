@@ -143,14 +143,35 @@ export class SqliteConversationStore {
     const ids = conversationRows.map(row => row.id)
     const placeholders = ids.map(() => '?').join(',')
     const messageRows = this.db.prepare(`
-      SELECT attachments FROM messages WHERE conversation_id IN (${placeholders})
-    `).all(...ids) as Array<{ attachments: string }>
+      SELECT id, attachments FROM messages WHERE conversation_id IN (${placeholders})
+    `).all(...ids) as Array<{ id: string, attachments: string }>
     const attachmentIds = [...new Set(
       messageRows.flatMap(row => parseAttachments(row.attachments).map(attachment => attachment.id)),
     )]
 
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      // Extraction jobs copy the turn text while pending. Thorough deletion
+      // must remove those copies too, or a queued job could recreate facts
+      // from a conversation the user just deleted.
+      const jobsTable = this.db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_extraction_jobs'",
+      ).get() as { name?: string } | undefined
+      if (jobsTable) {
+        if (conversationId === undefined) {
+          this.db.prepare('DELETE FROM memory_extraction_jobs WHERE character_id = ?').run(characterId)
+        }
+        else if (messageRows.length > 0) {
+          const messageIds = messageRows.map(row => row.id)
+          const messagePlaceholders = messageIds.map(() => '?').join(',')
+          this.db.prepare(`
+            DELETE FROM memory_extraction_jobs
+            WHERE character_id = ?
+              AND (user_message_id IN (${messagePlaceholders})
+                OR assistant_message_id IN (${messagePlaceholders}))
+          `).run(characterId, ...messageIds, ...messageIds)
+        }
+      }
       this.db.prepare(`DELETE FROM messages WHERE conversation_id IN (${placeholders})`).run(...ids)
       this.db.prepare(`DELETE FROM conversations WHERE id IN (${placeholders})`).run(...ids)
       this.db.exec('COMMIT')

@@ -33,7 +33,9 @@ export const COMPACTION_SYSTEM_PROMPT = `你是一个角色扮演聊天系统的
   "facts": [
     {
       "description": "不超过 80 字的索引描述",
-      "body": "一条稳定事实及必要上下文，不超过 300 字"
+      "body": "一条稳定事实及必要上下文，不超过 300 字",
+      "type": "identity|preference|event|relationship|boundary|promise|profile|state|other",
+      "temporalExpression": "用户原话中的时间表达，如下周二/去年/明天，没有则为 null"
     }
   ],
   "openThreads": ["尚未完成的话题，最多 4 条"],
@@ -47,6 +49,11 @@ export const summaryPayloadSchema = z.object({
   facts: z.array(z.object({
     description: z.string().trim().max(150).default(''),
     body: z.string().trim().min(1).max(1000),
+    type: z.enum([
+      'identity', 'preference', 'event', 'relationship', 'boundary',
+      'promise', 'profile', 'state', 'other',
+    ]).default('other'),
+    temporalExpression: z.string().trim().max(80).nullable().optional(),
   })).max(3).default([]),
   openThreads: z.array(z.string().trim().min(1).max(200)).max(4).default([]),
   relationshipState: z.string().trim().max(300).default(''),
@@ -88,6 +95,7 @@ export function buildCompactionUserPrompt(input: {
     messages: input.messages.map(message => ({
       role: message.role,
       content: message.content,
+      ...(message.createdAt ? { createdAt: new Date(message.createdAt).toISOString() } : {}),
     })),
   }, null, 2)
 }

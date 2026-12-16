@@ -1,23 +1,17 @@
 import type { CharacterCard, MemoryEntry, RelationshipSnapshot } from '@aigirl/shared'
 import { stageLabelFor } from '@aigirl/shared'
 
+import { formatTemporalForPrompt } from './memory/temporal'
+
 export function formatMemoryIndex(entries: MemoryEntry[]): string {
   if (entries.length === 0)
     return '记忆索引为空。'
 
-  const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
-    month: 'numeric',
-    day: 'numeric',
-    timeZone: 'Asia/Shanghai',
-  })
-
+  const now = Date.now()
   return [
     '记忆索引：',
     ...entries.map((entry) => {
-      const timedTypes = entry.type === 'event' || entry.type === 'state' || entry.type === 'promise'
-      const time = timedTypes && entry.validFrom
-        ? ` @${dateFormatter.format(new Date(entry.validFrom))}`
-        : ''
+      const time = formatTemporalForPrompt(entry, now)
       return `- ${entry.id} [${entry.type} L${entry.level}${time}]: ${entry.description}`
     }),
   ].join('\n')

@@ -8,6 +8,7 @@ import type {
   MemoryEntry,
   MemoryInput,
   MemoryStats,
+  MemoryTemporalStatus,
   MemoryType,
   RelationshipSnapshot,
 } from '@aigirl/shared'
@@ -329,4 +330,24 @@ export async function streamChat(input: {
     if (finished)
       await reader.cancel().catch(() => {})
   }
+}
+
+export async function setMemoryTemporalStatus(
+  id: string,
+  status: MemoryTemporalStatus,
+): Promise<MemoryEntry> {
+  const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/temporal`), {
+    method: 'POST',
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ status }),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  const body = await response.json() as { entry: MemoryEntry }
+  return body.entry
+}
+
+export async function fetchMemoryFollowUps(): Promise<MemoryEntry[]> {
+  const body = await getJson<{ entries: MemoryEntry[] }>('/api/v1/memory/follow-ups')
+  return body.entries
 }

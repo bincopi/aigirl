@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import type { MemoryEntry, MemoryInput } from '@aigirl/shared'
+import type { MemoryEntry, MemoryInput, MemoryTemporalStatus } from '@aigirl/shared'
 
 import {
   clearMemory,
@@ -10,6 +10,7 @@ import {
   deleteMemory,
   fetchMemory,
   rejectMemory,
+  setMemoryTemporalStatus,
 } from '../lib/api'
 
 interface MemoryState {
@@ -28,6 +29,7 @@ interface MemoryState {
     level?: number
   }) => Promise<void>
   remove: (id: string) => Promise<void>
+  setTemporalStatus: (id: string, status: MemoryTemporalStatus) => Promise<void>
   clear: () => Promise<void>
 }
 
@@ -111,6 +113,20 @@ export const useMemoryStore = create<MemoryState>((set) => ({
     }
     catch (error) {
       const message = error instanceof Error ? error.message : '删除记忆失败。'
+      set({ error: message })
+      throw error
+    }
+  },
+  async setTemporalStatus(id, status) {
+    set({ error: null })
+    try {
+      const entry = await setMemoryTemporalStatus(id, status)
+      set(state => ({
+        entries: state.entries.map(item => item.id === id ? entry : item),
+      }))
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : '更新时间状态失败。'
       set({ error: message })
       throw error
     }
