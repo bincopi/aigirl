@@ -316,6 +316,15 @@ export interface ScoredMemory {
   freshness: number
 }
 
+export interface MemorySourceContext {
+  memoryId: string
+  evidence?: string | undefined
+  conversationId: string | null
+  focusMessageId: string | null
+  messages: ChatMessage[]
+  missingMessageIds: string[]
+}
+
 export interface MemoryStats {
   active: number
   candidates: number

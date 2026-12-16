@@ -89,6 +89,27 @@ export function createMemoryRoute() {
     return c.json(await c.get('runtime').memoryStore.stats())
   })
 
+  route.get('/:id/source', async (c) => {
+    const runtime = c.get('runtime')
+    const entry = await runtime.memoryStore.read(c.req.param('id'))
+    if (!entry) {
+      return c.json({
+        error: { code: 'MEMORY_NOT_FOUND', message: '没有找到这条记忆。' },
+      }, 404)
+    }
+    const radius = Math.min(20, Math.max(0, Number(c.req.query('radius') ?? 4) || 0))
+    const source = runtime.conversationStore.sourceContext(
+      runtime.character.id,
+      entry.sourceMessageIds,
+      radius,
+    )
+    return c.json({
+      memoryId: entry.id,
+      ...(entry.evidence ? { evidence: entry.evidence } : {}),
+      ...source,
+    })
+  })
+
   route.get('/follow-ups', async (c) => {
     const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? 20)))
     return c.json({

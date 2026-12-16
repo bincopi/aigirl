@@ -93,6 +93,71 @@ export class SqliteConversationStore {
     })
   }
 
+  /**
+   * Surrounding messages for a memory's source ids, scoped to one character.
+   * The first existing source id is the focus (extraction stores the evidence
+   * message first); ids from deleted conversations are reported missing
+   * instead of leaking another character's transcript.
+   */
+  sourceContext(
+    characterId: string,
+    messageIds: string[],
+    radius = 4,
+  ): {
+    conversationId: string | null
+    focusMessageId: string | null
+    messages: ChatMessage[]
+    missingMessageIds: string[]
+  } {
+    const uniqueIds = [...new Set(messageIds.filter(Boolean))].slice(0, 20)
+    if (uniqueIds.length === 0) {
+      return { conversationId: null, focusMessageId: null, messages: [], missingMessageIds: [] }
+    }
+    const placeholders = uniqueIds.map(() => '?').join(',')
+    const found = this.db.prepare(`
+      SELECT messages.id, messages.conversation_id
+      FROM messages
+      JOIN conversations ON conversations.id = messages.conversation_id
+      WHERE conversations.character_id = ? AND messages.id IN (${placeholders})
+    `).all(characterId, ...uniqueIds) as Array<{ id: string, conversation_id: string }>
+    const byId = new Map(found.map(row => [row.id, row.conversation_id]))
+    const focusMessageId = uniqueIds.find(id => byId.has(id)) ?? null
+    const missingMessageIds = uniqueIds.filter(id => !byId.has(id))
+    if (!focusMessageId) {
+      return { conversationId: null, focusMessageId: null, messages: [], missingMessageIds }
+    }
+    const conversationId = byId.get(focusMessageId) as string
+    const rows = this.db.prepare(`
+      SELECT id, conversation_id, role, content, attachments, emotion, created_at
+      FROM messages
+      WHERE conversation_id = ?
+      ORDER BY created_at ASC, stored_at ASC, id ASC
+    `).all(conversationId) as unknown as MessageRow[]
+    const focusIndex = rows.findIndex(row => row.id === focusMessageId)
+    const safeRadius = Math.max(0, Math.min(20, Math.floor(radius)))
+    const windowRows = rows.slice(
+      Math.max(0, focusIndex - safeRadius),
+      Math.min(rows.length, focusIndex + safeRadius + 1),
+    )
+    return {
+      conversationId,
+      focusMessageId,
+      messages: windowRows.map((row) => {
+        const emotion = row.emotion && isEmotionName(row.emotion) ? row.emotion : undefined
+        const attachments = parseAttachments(row.attachments)
+        return {
+          id: row.id,
+          role: row.role === 'assistant' ? 'assistant' as const : 'user' as const,
+          content: row.role === 'assistant' ? normalizeAssistantText(row.content) : row.content,
+          createdAt: row.created_at,
+          ...(emotion ? { emotion } : {}),
+          ...(attachments.length ? { attachments } : {}),
+        }
+      }),
+      missingMessageIds,
+    }
+  }
+
   countConversations(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS count FROM conversations').get() as { count?: number } | undefined
     return Number(row?.count ?? 0)

@@ -3,11 +3,13 @@ import { Pencil, Plus, ShieldAlert, Trash2 } from 'lucide-react'
 
 import type {
   MemoryEntry,
+  MemorySourceContext,
   MemoryStatus,
   MemoryTemporalStatus,
   MemoryType,
 } from '@aigirl/shared'
 
+import { fetchMemorySource } from '../../lib/api'
 import { useMemoryStore } from '../../store/useMemoryStore'
 
 interface Draft {
@@ -121,7 +123,89 @@ function MemoryBadges({ entry }: { entry: MemoryEntry }) {
   )
 }
 
-export function MemorySettings() {
+function SourcePanel({ entry, onLocateSource }: {
+  entry: MemoryEntry
+  onLocateSource?: ((messageId: string) => boolean) | undefined
+}) {
+  const [source, setSource] = useState<MemorySourceContext | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [locateFailed, setLocateFailed] = useState(false)
+
+  if (entry.sourceMessageIds.length === 0 && !entry.evidence)
+    return null
+
+  async function toggle() {
+    if (source) {
+      setSource(null)
+      return
+    }
+    setLoading(true)
+    setError(null)
+    setLocateFailed(false)
+    try {
+      setSource(await fetchMemorySource(entry.id))
+    }
+    catch (caught) {
+      setError(caught instanceof Error ? caught.message : '读取来源失败。')
+    }
+    finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="memory-source">
+      <button type="button" className="outline-button" onClick={() => void toggle()}>
+        {loading ? '正在读取来源…' : source ? '收起来源' : '查看来源'}
+      </button>
+      {error && <div className="inline-banner is-error">{error}</div>}
+      {source && (
+        <div className="memory-source-panel">
+          <strong>她为什么这样记</strong>
+          {source.evidence && (
+            <blockquote className="memory-evidence">“{source.evidence}”</blockquote>
+          )}
+          {source.messages.length > 0
+            ? source.messages.map(message => (
+                <div
+                  key={message.id}
+                  className={`memory-source-message ${message.id === source.focusMessageId ? 'is-focus' : ''}`}
+                >
+                  <small>
+                    {message.role === 'user' ? '你' : '她'} · {formatDate(message.createdAt)}
+                    {message.id === source.focusMessageId ? ' · 来源消息' : ''}
+                  </small>
+                  {message.content || '（附件消息）'}
+                </div>
+              ))
+            : (
+                <p>
+                  原对话已经不在服务端了，可能是手动添加、旧版本导入，或聊天记录已被彻底删除。
+                  {source.evidence ? '上面的证据原句仍然保留。' : ''}
+                </p>
+              )}
+          {source.focusMessageId && onLocateSource && (
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => setLocateFailed(!onLocateSource(source.focusMessageId as string))}
+            >
+              在聊天中定位
+            </button>
+          )}
+          {locateFailed && (
+            <p>这条来源不在当前对话里，先在上面的上下文里看；切回那段对话后可以再定位。</p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function MemorySettings({ onLocateSource }: {
+  onLocateSource?: ((messageId: string) => boolean) | undefined
+} = {}) {
   const entries = useMemoryStore(state => state.entries)
   const loading = useMemoryStore(state => state.loading)
   const error = useMemoryStore(state => state.error)
@@ -129,11 +213,16 @@ export function MemorySettings() {
   const create = useMemoryStore(state => state.create)
   const confirm = useMemoryStore(state => state.confirm)
   const reject = useMemoryStore(state => state.reject)
+  const confirmMany = useMemoryStore(state => state.confirmMany)
+  const rejectMany = useMemoryStore(state => state.rejectMany)
   const remove = useMemoryStore(state => state.remove)
   const setTemporalStatus = useMemoryStore(state => state.setTemporalStatus)
   const clear = useMemoryStore(state => state.clear)
   const [draft, setDraft] = useState<Draft>(emptyDraft)
   const [saving, setSaving] = useState(false)
+  const [inboxQuery, setInboxQuery] = useState('')
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'conflict' | 'replacement' | 'temporal' | 'sensitive'>('all')
+  const [selectedCandidates, setSelectedCandidates] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     void load()
@@ -142,6 +231,30 @@ export function MemorySettings() {
   const candidates = entries.filter(entry => entry.status === 'candidate')
   const active = entries.filter(entry => entry.status === 'active')
   const history = entries.filter(entry => entry.status === 'corrected' || entry.status === 'superseded')
+  const visibleCandidates = candidates
+    .filter((entry) => {
+      const query = inboxQuery.trim().toLowerCase()
+      if (query && !`${entry.description}\n${entry.body}\n${entry.evidence ?? ''}`.toLowerCase().includes(query))
+        return false
+      if (inboxFilter === 'conflict')
+        return entry.pendingAction?.action === 'conflict'
+      if (inboxFilter === 'replacement')
+        return Boolean(entry.pendingAction && entry.pendingAction.action !== 'conflict')
+      if (inboxFilter === 'temporal')
+        return Boolean(entry.temporalStatus || entry.eventAt || entry.dueAt)
+      if (inboxFilter === 'sensitive')
+        return entry.sensitivity === 'sensitive'
+      return true
+    })
+    .sort((a, b) => {
+      const rank = (entry: MemoryEntry) => entry.pendingAction?.action === 'conflict'
+        ? 0
+        : entry.sensitivity === 'sensitive'
+          ? 1
+          : 2
+      return rank(a) - rank(b) || b.createdAt - a.createdAt
+    })
+  const selectedVisible = visibleCandidates.filter(entry => selectedCandidates.has(entry.id))
   const followUps = active
     .filter(entry => entry.temporalStatus === 'scheduled'
       && (entry.dueAt ?? entry.eventAt)
@@ -244,16 +357,88 @@ export function MemorySettings() {
       {candidates.length > 0 && (
         <div className="memory-candidate-section">
           <div className="memory-section-title">
-            <span>她不确定要不要记住</span>
+            <span>候选收件箱（{candidates.length}）</span>
             <small>确认后才会进入回答上下文</small>
           </div>
-          {candidates.map((entry) => {
+          <div className="memory-inbox-tools">
+            <input
+              type="search"
+              value={inboxQuery}
+              placeholder="搜索候选记忆或证据原句"
+              onChange={event => setInboxQuery(event.target.value)}
+            />
+            <select
+              value={inboxFilter}
+              onChange={event => setInboxFilter(event.target.value as typeof inboxFilter)}
+              aria-label="筛选候选记忆"
+            >
+              <option value="all">全部候选</option>
+              <option value="conflict">只看冲突</option>
+              <option value="replacement">只看替代/纠正/合并</option>
+              <option value="temporal">只看带时间的</option>
+              <option value="sensitive">只看敏感</option>
+            </select>
+            <div className="memory-candidate-actions">
+              <button
+                type="button"
+                className="outline-button"
+                onClick={() => setSelectedCandidates(new Set(visibleCandidates.map(entry => entry.id)))}
+              >
+                全选当前 {visibleCandidates.length} 条
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={selectedVisible.length === 0}
+                onClick={() => {
+                  void confirmMany(selectedVisible.map(entry => entry.id))
+                    .then(() => setSelectedCandidates(new Set()))
+                }}
+              >
+                批量确认（{selectedVisible.length}）
+              </button>
+              <button
+                type="button"
+                className="outline-button is-danger"
+                disabled={selectedVisible.length === 0}
+                onClick={() => {
+                  if (window.confirm(`要拒绝选中的 ${selectedVisible.length} 条候选记忆吗？`)) {
+                    void rejectMany(selectedVisible.map(entry => entry.id))
+                      .then(() => setSelectedCandidates(new Set()))
+                  }
+                }}
+              >
+                批量拒绝
+              </button>
+            </div>
+          </div>
+          {visibleCandidates.length === 0 && (
+            <div className="empty-note">没有符合当前搜索/筛选的候选记忆。</div>
+          )}
+          {visibleCandidates.map((entry) => {
             const pending = entry.pendingAction
             const target = pending?.targetMemoryId
               ? entries.find(item => item.id === pending.targetMemoryId)
               : undefined
             return (
             <article key={entry.id} className="memory-candidate">
+              <label className="memory-candidate-select">
+                <input
+                  type="checkbox"
+                  checked={selectedCandidates.has(entry.id)}
+                  onChange={(event) => {
+                    setSelectedCandidates((current) => {
+                      const next = new Set(current)
+                      if (event.target.checked)
+                        next.add(entry.id)
+                      else
+                        next.delete(entry.id)
+                      return next
+                    })
+                  }}
+                />
+                选择
+              </label>
               <MemoryBadges entry={entry} />
               <strong>{entry.description || entry.body.slice(0, 40)}</strong>
               <p>{entry.body}</p>
@@ -268,6 +453,7 @@ export function MemorySettings() {
               {entry.evidence && (
                 <blockquote className="memory-evidence">“{entry.evidence}”</blockquote>
               )}
+              <SourcePanel entry={entry} onLocateSource={onLocateSource} />
               <div className="memory-confidence">
                 置信度 {Math.round(entry.confidence * 100)}% · 重要性 {Math.round(entry.importance * 100)}%
               </div>
@@ -367,6 +553,7 @@ export function MemorySettings() {
             </div>
             <p>{entry.body}</p>
             <TemporalLine entry={entry} />
+            <SourcePanel entry={entry} onLocateSource={onLocateSource} />
             <div className="memory-item-actions">
               {entry.temporalStatus === 'scheduled' && (
                 <>
@@ -415,6 +602,7 @@ export function MemorySettings() {
               </div>
               <p>{entry.body}</p>
               <TemporalLine entry={entry} />
+              <SourcePanel entry={entry} onLocateSource={onLocateSource} />
             </article>
           ))}
         </details>

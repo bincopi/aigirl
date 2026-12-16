@@ -7,6 +7,7 @@ import type {
   HealthResponse,
   MemoryEntry,
   MemoryInput,
+  MemorySourceContext,
   MemoryStats,
   MemoryTemporalStatus,
   MemoryType,
@@ -350,4 +351,10 @@ export async function setMemoryTemporalStatus(
 export async function fetchMemoryFollowUps(): Promise<MemoryEntry[]> {
   const body = await getJson<{ entries: MemoryEntry[] }>('/api/v1/memory/follow-ups')
   return body.entries
+}
+
+export async function fetchMemorySource(id: string): Promise<MemorySourceContext> {
+  return await getJson<MemorySourceContext>(
+    `/api/v1/memory/${encodeURIComponent(id)}/source?radius=4`,
+  )
 }

@@ -912,6 +912,56 @@ describe('attachments', () => {
     expect((await response.json() as { error: { code: string } }).error.code).toBe('EMPTY_MESSAGE')
   })
 
+  it('returns surrounding source messages for a memory without crossing characters', async () => {
+    const { app, memoryStore, conversationStore, hub } = await createTestApp()
+    conversationStore.ensureConversation('conv-source', 'mai')
+    const messages = [
+      { id: 'm-1', role: 'user' as const, content: '我最近在准备面试。', createdAt: 1000 },
+      { id: 'm-2', role: 'assistant' as const, content: '什么时候？', createdAt: 2000 },
+      { id: 'm-3', role: 'user' as const, content: '我下周二面试。', createdAt: 3000 },
+      { id: 'm-4', role: 'assistant' as const, content: '那我陪你准备。', createdAt: 4000 },
+      { id: 'm-5', role: 'user' as const, content: '好。', createdAt: 5000 },
+    ]
+    for (const message of messages)
+      conversationStore.upsertMessage({ ...message, conversationId: 'conv-source' })
+
+    const entry = await memoryStore.write({
+      type: 'event',
+      description: '下周二面试',
+      body: '用户下周二面试。',
+      status: 'candidate',
+      source: 'manual',
+      evidence: '我下周二面试',
+      sourceMessageIds: ['m-3', 'm-4', 'missing-message'],
+    })
+
+    const response = await app.request(`/api/v1/memory/${entry.id}/source?radius=1`)
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      conversationId: string
+      focusMessageId: string
+      evidence: string
+      messages: Array<{ id: string }>
+      missingMessageIds: string[]
+    }
+    expect(body).toMatchObject({
+      conversationId: 'conv-source',
+      focusMessageId: 'm-3',
+      evidence: '我下周二面试',
+      missingMessageIds: ['missing-message'],
+    })
+    expect(body.messages.map(message => message.id)).toEqual(['m-2', 'm-3', 'm-4'])
+
+    // The same message ids under another character must not resolve.
+    const other = hub.resolve('second')
+    expect(other.conversationStore.sourceContext('second', ['m-3'])).toMatchObject({
+      conversationId: null,
+      focusMessageId: null,
+      messages: [],
+      missingMessageIds: ['m-3'],
+    })
+  })
+
   it('thoroughly deletes server history and attachment bytes', async () => {
     const { app, database, attachmentsDir } = await createAttachmentApp()
     const uploaded = await (await upload(app, 'notes.txt', 'text/plain', 'secret notes')).json() as {

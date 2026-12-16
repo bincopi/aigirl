@@ -19,6 +19,7 @@ import { MemorySettings } from './settings/MemorySettings'
 import { ModelSettings } from './settings/ModelSettings'
 import { RelationshipSettings } from './settings/RelationshipSettings'
 import { VoiceSettings } from './settings/VoiceSettings'
+import { useMemoryStore } from '../store/useMemoryStore'
 
 export type SettingsTabId = 'character' | 'appearance' | 'model' | 'voice' | 'context' | 'relationship' | 'memory' | 'data'
 
@@ -27,6 +28,8 @@ interface SettingsDrawerProps {
   onClose: () => void
   /** Tab to show when the drawer opens (the stage opens 角色 directly). */
   initialTab?: SettingsTabId | undefined
+  /** Locate a memory's source message in chat; true when it was found there. */
+  onLocateMemorySource?: ((messageId: string) => boolean) | undefined
 }
 
 const tabs = [
@@ -42,8 +45,11 @@ const tabs = [
 
 type TabId = (typeof tabs)[number]['id']
 
-export function SettingsDrawer({ open, onClose, initialTab }: SettingsDrawerProps) {
+export function SettingsDrawer({ open, onClose, initialTab, onLocateMemorySource }: SettingsDrawerProps) {
   const [activeTab, setActiveTab] = useState<TabId>('character')
+  const candidateCount = useMemoryStore(
+    state => state.entries.filter(entry => entry.status === 'candidate').length,
+  )
   const closeButtonRef = useRef<HTMLButtonElement>(null)
 
   // Re-opening via a different entry point (the stage's switch button) has to
@@ -102,6 +108,11 @@ export function SettingsDrawer({ open, onClose, initialTab }: SettingsDrawerProp
               >
                 <Icon size={15} />
                 {tab.label}
+                {tab.id === 'memory' && candidateCount > 0 && (
+                  <span className="settings-tab-badge" aria-label={`${candidateCount} 条候选记忆待确认`}>
+                    {candidateCount}
+                  </span>
+                )}
               </button>
             )
           })}
@@ -114,7 +125,9 @@ export function SettingsDrawer({ open, onClose, initialTab }: SettingsDrawerProp
           {activeTab === 'voice' && <VoiceSettings />}
           {activeTab === 'context' && <ContextSettings />}
           {activeTab === 'relationship' && <RelationshipSettings />}
-          {activeTab === 'memory' && <MemorySettings />}
+          {activeTab === 'memory' && (
+            <MemorySettings onLocateSource={onLocateMemorySource} />
+          )}
           {activeTab === 'data' && <DataSettings />}
         </div>
       </aside>

@@ -67,6 +67,12 @@ export function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         initialTab={settingsTab}
+        onLocateMemorySource={(messageId) => {
+          const found = useChatStore.getState().jumpToMessage(messageId)
+          if (found)
+            setSettingsOpen(false)
+          return found
+        }}
       />
     </div>
   )

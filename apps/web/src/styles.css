@@ -2591,3 +2591,63 @@ select:focus-visible {
 .memory-followup-section {
   margin-bottom: 16px;
 }
+
+
+.message.is-highlighted .message-text {
+  outline: 2px solid var(--accent, #d97706);
+  outline-offset: 2px;
+  transition: outline-color 0.3s ease;
+}
+
+.settings-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent, #d97706);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.memory-inbox-tools {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.memory-inbox-tools input,
+.memory-inbox-tools select {
+  width: 100%;
+}
+
+.memory-source-panel {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 12px;
+  background: var(--surface-muted, rgba(0, 0, 0, 0.03));
+}
+
+.memory-source-message {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface, #fff);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.memory-source-message.is-focus {
+  outline: 2px solid var(--accent, #d97706);
+}
+
+.memory-source-message small {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted, #777);
+}

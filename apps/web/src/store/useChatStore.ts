@@ -147,8 +147,13 @@ interface ChatState {
    * for the older messages so they can be prepended in one batch.
    */
   truncatedHistory: boolean
+  /** Message a memory source jump wants the panel to highlight. */
+  highlightedMessageId: string | null
   /** Prepend the messages that were left out of the first paint. */
   revealEarlierMessages: () => Promise<void>
+  /** Locate a source message in the current transcript; false if it is elsewhere. */
+  jumpToMessage: (messageId: string) => boolean
+  clearHighlightedMessage: () => void
   /** Adopt a different character and reload her transcript. */
   useCharacter: (character: CharacterCard) => Promise<void>
   hydrate: () => Promise<void>
@@ -449,6 +454,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     contextWarning: null,
     character: session.character,
     truncatedHistory: false,
+    highlightedMessageId: null,
 
     async useCharacter(character) {
       // Comparing against the store, not the module session: after hydration
@@ -560,6 +566,29 @@ export const useChatStore = create<ChatState>((set, get) => {
         messages: [...earlier, ...state.messages.filter(message => !earlierIds.has(message.id))],
         truncatedHistory: false,
       }))
+    },
+
+    jumpToMessage(messageId) {
+      if (get().messages.some(message => message.id === messageId)) {
+        set({ highlightedMessageId: messageId })
+        return true
+      }
+      const earlier = heldMessages
+      if (earlier?.some(message => message.id === messageId)) {
+        const earlierIds = new Set(earlier.map(message => message.id))
+        heldMessages = undefined
+        set(state => ({
+          messages: [...earlier, ...state.messages.filter(message => !earlierIds.has(message.id))],
+          truncatedHistory: false,
+          highlightedMessageId: messageId,
+        }))
+        return true
+      }
+      return false
+    },
+
+    clearHighlightedMessage() {
+      set({ highlightedMessageId: null })
     },
 
     async send(content, attachments) {

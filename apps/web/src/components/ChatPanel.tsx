@@ -144,6 +144,8 @@ export function ChatPanel() {
   const stop = useChatStore(state => state.stop)
   const stopSpeech = useChatStore(state => state.stopSpeech)
   const truncatedHistory = useChatStore(state => state.truncatedHistory)
+  const highlightedMessageId = useChatStore(state => state.highlightedMessageId)
+  const clearHighlightedMessage = useChatStore(state => state.clearHighlightedMessage)
   const compacting = useChatStore(state => state.compacting)
   const revealEarlierMessages = useChatStore(state => state.revealEarlierMessages)
   const clearError = useChatStore(state => state.clearError)
@@ -237,6 +239,24 @@ export function ChatPanel() {
     if (pinnedToBottom)
       scrollToBottom('auto')
   }, [draft, pinnedToBottom, scrollToBottom])
+
+  // A memory source jump lands here: unpin from the bottom, scroll the
+  // original message into view, and let the highlight fade on its own.
+  useEffect(() => {
+    if (!highlightedMessageId)
+      return
+    setPinnedToBottom(false)
+    const frame = requestAnimationFrame(() => {
+      scrollRef.current
+        ?.querySelector(`[data-message-id="${CSS.escape(highlightedMessageId)}"]`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+    const timer = setTimeout(clearHighlightedMessage, 5000)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+    }
+  }, [highlightedMessageId, messages, clearHighlightedMessage])
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current
@@ -438,7 +458,10 @@ export function ChatPanel() {
 
           return (
             <Fragment key={message.id}>
-              <article className={`message ${isAssistant ? 'assistant' : 'user'}`}>
+              <article
+                data-message-id={message.id}
+                className={`message ${isAssistant ? 'assistant' : 'user'} ${message.id === highlightedMessageId ? 'is-highlighted' : ''}`}
+              >
                 {message.attachments && message.attachments.length > 0 && (
                   <MessageAttachments characterId={character.id} attachments={message.attachments} />
                 )}

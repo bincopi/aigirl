@@ -21,6 +21,8 @@ interface MemoryState {
   create: (input: MemoryInput) => Promise<void>
   confirm: (id: string) => Promise<void>
   reject: (id: string) => Promise<void>
+  confirmMany: (ids: string[]) => Promise<void>
+  rejectMany: (ids: string[]) => Promise<void>
   correct: (id: string, input: {
     description: string
     body: string
@@ -87,6 +89,38 @@ export const useMemoryStore = create<MemoryState>((set) => ({
     }
     catch (error) {
       const message = error instanceof Error ? error.message : '拒绝记忆失败。'
+      set({ error: message })
+      throw error
+    }
+  },
+  async confirmMany(ids) {
+    set({ error: null })
+    try {
+      for (const id of ids) {
+        const entry = await confirmMemory(id)
+        set(state => ({
+          entries: state.entries.map(item => item.id === id ? entry : item),
+        }))
+      }
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : '批量确认失败。'
+      set({ error: message })
+      throw error
+    }
+  },
+  async rejectMany(ids) {
+    set({ error: null })
+    try {
+      for (const id of ids) {
+        await rejectMemory(id)
+        set(state => ({
+          entries: state.entries.filter(entry => entry.id !== id),
+        }))
+      }
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : '批量拒绝失败。'
       set({ error: message })
       throw error
     }
