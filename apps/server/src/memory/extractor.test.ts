@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import type OpenAI from 'openai'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { openDatabase } from '../db/database'
 import { MemoryExtractor } from './extractor'
@@ -17,6 +17,7 @@ const temporaryDirectories: string[] = []
 const databases: DatabaseSync[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const database of databases.splice(0))
     database.close()
   await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
@@ -601,6 +602,11 @@ describe('shouldExtract', () => {
   it('records event, historical, and reminder times from relative wording', async () => {
     const store = await createStore()
     const reference = Date.parse('2026-12-13T21:54:00+08:00')
+    // Pin "now" to the message time: listing refreshes temporal statuses
+    // against the real clock, so after 2026-12-15 the interview would
+    // (correctly) read as done and this test would rot with the calendar.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(reference)
     const extractor = new MemoryExtractor({
       client: fakeClient([
         {
