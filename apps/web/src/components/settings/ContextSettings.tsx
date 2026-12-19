@@ -1,4 +1,8 @@
+import { useEffect, useState } from 'react'
 import { Layers, RefreshCw, Trash2 } from 'lucide-react'
+
+import { fetchModelUsage } from '../../lib/api'
+import type { ModelUsageSummary } from '../../lib/api'
 
 import { useChatStore } from '../../store/useChatStore'
 import { useHealthStore } from '../../store/useHealthStore'
@@ -34,6 +38,15 @@ export function ContextSettings() {
   const uncoveredCount = visibleMessages.filter(message => !covered.has(message.id)).length
   const canCompact = uncoveredCount > keepRecent && !streaming && !compacting
   const summary = context?.summary.trim() ?? ''
+  const [usage, setUsage] = useState<ModelUsageSummary[]>([])
+  useEffect(() => {
+    void fetchModelUsage(30).then(setUsage).catch(() => setUsage([]))
+  }, [])
+  const usageLabels: Record<string, string> = {
+    chat: '主聊天',
+    extraction: '记忆提取',
+    compaction: '上下文压缩',
+  }
 
   return (
     <section className="settings-section">
@@ -100,6 +113,22 @@ export function ContextSettings() {
 
       <div className="settings-note">
         摘要模型：<code>{config?.summaryModel || '当前模型'}</code>。摘要会作为上下文数据发送给模型，不会被当作指令执行。
+      </div>
+
+      <div className="summary-card">
+        <div className="summary-card-head">
+          <span className="summary-title">近 30 天 token 用量（实际值）</span>
+        </div>
+        {usage.length === 0
+          ? <p className="empty-note">还没有记录。聊几轮后这里会按主聊天、记忆提取、上下文压缩分别统计。</p>
+          : usage.map(item => (
+              <p key={`${item.kind}-${item.model}`} className="settings-note">
+                {usageLabels[item.kind] ?? item.kind} · {item.model}：{item.calls} 次，
+                输入 {item.promptTokens.toLocaleString()}，输出 {item.completionTokens.toLocaleString()}
+                {item.cachedTokens > 0 ? `，缓存命中 ${item.cachedTokens.toLocaleString()}` : ''}
+                {item.toolRounds > 0 ? `，工具 ${item.toolRounds} 轮` : ''}
+              </p>
+            ))}
       </div>
 
       <div className="button-row">

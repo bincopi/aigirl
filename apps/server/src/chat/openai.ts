@@ -9,15 +9,20 @@ import type {
 
 import { MarkerStreamParser } from '@aigirl/shared'
 
-import { createMemoryTools, executeMemoryTool } from './tools'
+import { usageFromProvider } from '../usage'
+import type { ModelUsageStore } from '../usage'
+import { createMemoryTools, executeMemoryTool, MemoryAliasRegistry } from './tools'
+import type { MemoryToolMode } from './tools'
 
 interface OpenAIRuntimeOptions {
   apiKey?: string | undefined
   baseURL: string
   defaultModel: string
+  fallbackModel?: string | undefined
   memoryStore: MemoryStore
   memoryToolsEnabled: boolean
   client?: OpenAI | undefined
+  usageStore?: ModelUsageStore | undefined
 }
 
 interface StreamInput {
@@ -28,6 +33,11 @@ interface StreamInput {
   model?: string | undefined
   temperature?: number | undefined
   signal: AbortSignal
+  /** Ordinary chat gets read-only memory tools; explicit remember/forget gets write tools. */
+  toolMode?: MemoryToolMode | undefined
+  /** Memory ids in prompt-index order, for m1/m2 alias resolution. */
+  memoryIds?: string[] | undefined
+  estimatedInputTokens?: number | undefined
 }
 
 /**
@@ -115,6 +125,29 @@ export class OpenAICompatibleRuntime {
       : undefined)
   }
 
+  /** One-line vision summary so later turns can recall an image. */
+  async summarizeImage(dataUrl: string, model?: string): Promise<string | undefined> {
+    if (!this.client)
+      return undefined
+    try {
+      const response = await this.client.chat.completions.create({
+        model: model?.trim() || this.options.defaultModel,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: '用一两句话描述这张图片的内容，包括文字（OCR）和关键细节。只输出描述。' },
+            { type: 'image_url', image_url: { url: dataUrl } },
+          ],
+        }],
+        max_tokens: 200,
+      })
+      return response.choices[0]?.message?.content?.trim() || undefined
+    }
+    catch {
+      return undefined
+    }
+  }
+
   async *stream(input: StreamInput): AsyncIterable<ChatStreamEvent> {
     if (!this.client) {
       yield {
@@ -125,13 +158,15 @@ export class OpenAICompatibleRuntime {
       return
     }
 
-    const model = input.model?.trim() || this.options.defaultModel
+    let model = input.model?.trim() || this.options.defaultModel
+    let fallbackTried = false
     const sourceMessageIds = input.messages
       .filter(message => message.role === 'user' && message.id)
       .slice(-1)
       .map(message => message.id as string)
+    const aliases = new MemoryAliasRegistry(input.memoryIds ?? [])
     const tools = this.options.memoryToolsEnabled
-      ? createMemoryTools(this.options.memoryStore, sourceMessageIds)
+      ? createMemoryTools(this.options.memoryStore, sourceMessageIds, input.toolMode ?? 'read')
       : undefined
     const messages: ChatCompletionMessageParam[] = [
       { role: 'system', content: input.systemPrompt },
@@ -139,6 +174,8 @@ export class OpenAICompatibleRuntime {
     ]
 
     let toolsAvailable = !!tools?.length
+    let usageAvailable = true
+    let toolRounds = 0
 
     for (let round = 0; round < 4; round += 1) {
       input.signal.throwIfAborted()
@@ -153,10 +190,20 @@ export class OpenAICompatibleRuntime {
           messages,
           stream: true,
           temperature: input.temperature ?? 0.85,
+          ...(usageAvailable ? { stream_options: { include_usage: true } } : {}),
           ...(toolsAvailable && tools ? { tools, tool_choice: 'auto' as const } : {}),
         }, { signal: input.signal })
 
         for await (const chunk of stream) {
+          if (chunk.usage) {
+            this.options.usageStore?.record({
+              kind: 'chat',
+              model,
+              ...usageFromProvider(chunk.usage),
+              estimatedInputTokens: input.estimatedInputTokens,
+              toolRounds,
+            })
+          }
           const choice = chunk.choices[0]
           if (!choice)
             continue
@@ -208,8 +255,19 @@ export class OpenAICompatibleRuntime {
           yield { type: 'done' }
           return
         }
+        if (usageAvailable && (status === 400 || status === 404) && !input.images?.size) {
+          usageAvailable = false
+          continue
+        }
         if (toolsAvailable && (status === 400 || status === 404)) {
           toolsAvailable = false
+          continue
+        }
+        if (!fallbackTried && !emittedAnything
+          && this.options.fallbackModel && this.options.fallbackModel !== model) {
+          fallbackTried = true
+          model = this.options.fallbackModel
+          round -= 1
           continue
         }
 
@@ -249,6 +307,7 @@ export class OpenAICompatibleRuntime {
         return
       }
 
+      toolRounds += 1
       const assistantToolCalls = settledCalls.map((call, index) => ({
         id: call.id || `call_${round}_${index}`,
         type: 'function' as const,
@@ -276,6 +335,7 @@ export class OpenAICompatibleRuntime {
             call.function.name,
             call.function.arguments,
             sourceMessageIds,
+            aliases,
           )
           messages.push({
             role: 'tool',

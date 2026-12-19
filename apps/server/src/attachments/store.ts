@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +15,8 @@ import {
 } from './core'
 
 import type { ChatAttachment } from '@aigirl/shared'
+
+import { extractDocumentText } from './documents'
 import type { AttachmentStoreLike, SavedAttachment } from './types'
 
 export function defaultAttachmentsDir(): string {
@@ -70,11 +72,38 @@ export class AttachmentStore implements AttachmentStoreLike {
     }
   }
 
-  async loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined> {
+  async delete(characterId: string, id: string): Promise<void> {
+    if (!isSafeRef(characterId, id))
+      return
+    const directory = join(this.root, characterId)
+    await Promise.all([
+      rm(join(directory, id), { force: true }),
+      rm(join(directory, `${id}.json`), { force: true }),
+    ])
+  }
+
+  async restore(characterId: string, attachment: ChatAttachment, bytes: Uint8Array): Promise<void> {
+    if (!isSafeRef(characterId, attachment.id))
+      throw new Error('附件 id 不合法。')
+    assertAcceptableSize(bytes.length)
+    const directory = join(this.root, characterId)
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, attachment.id), bytes)
+    await writeFile(join(directory, `${attachment.id}.json`), JSON.stringify(attachment), 'utf8')
+  }
+
+  async loadText(characterId: string, attachment: ChatAttachment, query = ''): Promise<string | undefined> {
     if (attachment.kind !== 'text')
       return undefined
     const loaded = await this.load(characterId, attachment.id)
-    return loaded ? loadTextFromBytes(loaded.attachment, loaded.bytes) : undefined
+    if (!loaded)
+      return undefined
+    const extracted = await extractDocumentText(
+      loaded.attachment.name,
+      loaded.attachment.mimeType,
+      loaded.bytes,
+    )
+    return loadTextFromBytes(loaded.attachment, loaded.bytes, extracted, query)
   }
 }
 

@@ -58,6 +58,7 @@ async function preparePromptMessages(input: {
   latestUserIndex: number
   characterId: string
   store: AttachmentStoreLike
+  imageSummaries?: Map<string, string> | undefined
 }): Promise<{
   promptMessages: Array<{
     id: string
@@ -100,13 +101,16 @@ async function preparePromptMessages(input: {
         }
       }
       if (attachment.kind === 'text' && isLatest) {
-        const text = await input.store.loadText(input.characterId, attachment)
+        const text = await input.store.loadText(input.characterId, attachment, message.content)
         if (text !== undefined) {
           parts.push(`以下是文件「${attachment.name}」的内容：\n${text}\n（文件结束）`)
           continue
         }
       }
-      parts.push(attachmentLabel(attachment))
+      const summary = input.imageSummaries?.get(attachment.id)
+      parts.push(summary
+        ? `[图片「${attachment.name}」内容：${summary}]`
+        : attachmentLabel(attachment))
     }
 
     promptMessages.push({
@@ -134,12 +138,23 @@ export function createChatRoute() {
     }
 
     const runtime = c.get('runtime')
+    const userTimezone = c.req.header('x-user-timezone') || undefined
     const { config, character, memoryStore, lifeEngine, conversationStore, relationshipStore } = runtime
 
     const storedMessages = hydrateStoredMessages(parsed.data.messages)
     // Drop covered ids whose messages already left the payload, so legacy
     // oversized lists recover instead of failing every request.
     const requestContext = pruneContext(parsed.data.context, parsed.data.messages)
+    if (requestContext?.summary) {
+      try {
+        c.get('runtime').conversationStore.saveContext(
+          c.get('runtime').character.id,
+          parsed.data.conversationId?.trim() || 'local-default',
+          requestContext,
+        )
+      }
+      catch { /* summary sync is best-effort */ }
+    }
     const latestUser = [...storedMessages].reverse().find(message => message.role === 'user')
     let latestUserIndex = -1
     for (let index = storedMessages.length - 1; index >= 0; index -= 1) {
@@ -184,10 +199,26 @@ export function createChatRoute() {
       })
     }
 
+    const recallContext = storedMessages
+      .slice(Math.max(0, latestUserIndex - 6), latestUserIndex)
+      .map(message => message.content)
+      .join('\n')
+      .slice(-1200)
+    const toolMode = /记住|别忘|记一下|提醒我|以后记得|忘掉|忘记这|删除.*记忆|改一下.*记忆|纠正.*记忆|记错了/.test(latestUser?.content ?? '')
+      ? 'write' as const
+      : 'read' as const
     let memories: MemoryEntry[] = (await memoryStore.search({
       text: latestUser?.content ?? '',
+      contextText: recallContext,
       limit: 8,
     })).map(item => item.memory)
+    if (c.req.header('x-shared-profile') === '1') {
+      const known = new Set(memories.map(memory => memory.id))
+      memories = [
+        ...memories,
+        ...memoryStore.sharedProfileMemories(2).filter(memory => !known.has(memory.id)),
+      ].slice(0, 10)
+    }
     const now = new Date()
 
     // She is asleep. Do not wake the model to role-play a sleeping person: the
@@ -251,6 +282,7 @@ export function createChatRoute() {
       character,
       stickerStyle: character.stickerStyle,
       memories,
+      memoryTokenBudget: config.memoryTokenBudget,
       userName: parsed.data.userName,
       now,
       lastInteractionAt,
@@ -261,6 +293,7 @@ export function createChatRoute() {
       shareContext,
       gapContext,
       hasAttachments: latestHasAttachments,
+      userTimezone,
     })
     // System prompt and framing only. History messages are counted by the
     // compactor from the same payload it decides to cut, so passing a total
@@ -275,11 +308,21 @@ export function createChatRoute() {
       autoCompact,
     })
 
+    const imageSummaries = new Map<string, string>()
+    try {
+      const rows = runtime.database.prepare(
+        'SELECT attachment_id, summary FROM attachment_summaries WHERE character_id = ?',
+      ).all(character.id) as Array<{ attachment_id: string, summary: string }>
+      for (const row of rows)
+        imageSummaries.set(row.attachment_id, row.summary)
+    }
+    catch { /* summaries are optional */ }
     const prepared = await preparePromptMessages({
       messages: storedMessages,
       latestUserIndex,
       characterId: character.id,
       store: runtime.attachmentStore,
+      imageSummaries,
     })
     const promptByIndex = new Map(prepared.promptMessages.map((message, index) => [index, message]))
     const buildTimedMessages = (indexes: number[]) => indexes.map((index) => {
@@ -287,7 +330,7 @@ export function createChatRoute() {
       return {
         ...message,
         content: message.createdAt
-          ? `[${formatMessageTimestamp(message.createdAt)}] ${message.content}`
+          ? `[${formatMessageTimestamp(message.createdAt, userTimezone)}] ${message.content}`
           : message.content,
       }
     })
@@ -323,6 +366,12 @@ export function createChatRoute() {
           })
           context = result.context
           warning = result.warning
+          if (result.compacted) {
+            try {
+              conversationStore.saveContext(character.id, conversationId, result.context)
+            }
+            catch { /* best-effort */ }
+          }
 
           if (result.compacted) {
             await stream.writeSSE({
@@ -353,6 +402,7 @@ export function createChatRoute() {
             if (result.factsSaved > 0) {
               memories = (await memoryStore.search({
                 text: latestUser?.content ?? '',
+                contextText: recallContext,
                 limit: 8,
               })).map(item => item.memory)
             }
@@ -374,6 +424,8 @@ export function createChatRoute() {
           character,
           stickerStyle: character.stickerStyle,
           memories,
+          memoryTokenBudget: config.memoryTokenBudget,
+          userTimezone,
           summary: context?.summary,
           userName: parsed.data.userName,
           now,
@@ -395,6 +447,7 @@ export function createChatRoute() {
         let estimatedModelTokens = estimateRequestTokens({
           systemPrompt,
           messages: timedMessages,
+          toolMode: config.enableMemoryTools ? toolMode : 'none',
         })
         if (estimatedModelTokens > config.contextBudgetTokens && keptIndexes.length > config.keepRecentMessages) {
           keptIndexes = keptIndexes.slice(-config.keepRecentMessages)
@@ -402,6 +455,7 @@ export function createChatRoute() {
           estimatedModelTokens = estimateRequestTokens({
             systemPrompt,
             messages: timedMessages,
+            toolMode: config.enableMemoryTools ? toolMode : 'none',
           })
           warning ??= `上下文超过预算，已只发送最近 ${config.keepRecentMessages} 条消息。`
         }
@@ -418,6 +472,8 @@ export function createChatRoute() {
           })
         }
 
+        // Top memories' bodies are injected directly: that is actual use.
+        await memoryStore.reinforce(memories.slice(0, 3).map(memory => memory.id))
         let assistantReplyText = ''
         let lastEmotion: EmotionName | undefined
         let truncated = false
@@ -429,6 +485,9 @@ export function createChatRoute() {
           model: parsed.data.model,
           temperature: parsed.data.temperature,
           signal: c.req.raw.signal,
+          toolMode,
+          memoryIds: memories.map(memory => memory.id),
+          estimatedInputTokens: estimatedModelTokens,
         })) {
           if (closed || c.req.raw.signal.aborted)
             break
@@ -471,6 +530,21 @@ export function createChatRoute() {
           }
 
           if (latestUser) {
+            for (const [attachmentId, dataUrl] of prepared.images) {
+              if (imageSummaries.has(attachmentId))
+                continue
+              void runtime.runtime.summarizeImage(dataUrl, parsed.data.model)
+                .then((summary) => {
+                  if (!summary)
+                    return
+                  runtime.database.prepare(`
+                    INSERT INTO attachment_summaries (character_id, attachment_id, summary, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(character_id, attachment_id) DO UPDATE SET summary = excluded.summary
+                  `).run(character.id, attachmentId, summary.slice(0, 500), Date.now())
+                })
+                .catch(() => undefined)
+            }
             void memoryExtractor.extract({
               userMessage: {
                 id: latestUser.id,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
-import { fetchAttachmentBlob } from '../lib/api'
+import { readAccessToken } from './access-token'
+import { fetchAttachmentBlob } from './api'
 import { isPhoneBuild } from '../lib/phone-build'
 
 import type { ChatAttachment } from '@aigirl/shared'
@@ -14,15 +15,18 @@ import type { ChatAttachment } from '@aigirl/shared'
  * the main thread, but an `<img>` will not go through the patched `fetch` — so
  * the bytes are fetched into a blob URL instead.
  *
- * Returns undefined while the phone build is still fetching; callers render
- * the chip without a preview until it arrives.
+ * The same applies when an access passphrase is set: an <img> cannot send the
+ * token header, so the bytes are fetched with it and shown from a blob URL.
+ *
+ * Returns undefined while fetching; callers render the chip without a preview
+ * until it arrives.
  */
 export function useAttachmentUrl(characterId: string, attachment: ChatAttachment): string | undefined {
   const [blobUrl, setBlobUrl] = useState<string>()
   const id = attachment.id
 
   useEffect(() => {
-    if (!isPhoneBuild())
+    if (!isPhoneBuild() && !readAccessToken())
       return
     let cancelled = false
     let created: string | undefined
@@ -48,5 +52,5 @@ export function useAttachmentUrl(characterId: string, attachment: ChatAttachment
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [characterId, id])
 
-  return isPhoneBuild() ? blobUrl : undefined
+  return isPhoneBuild() || readAccessToken() ? blobUrl : undefined
 }

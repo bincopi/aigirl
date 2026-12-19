@@ -8,6 +8,7 @@ import type {
   MemoryListOptions,
   MemorySearchQuery,
   MemoryStats,
+  MemoryTemporalStatus,
   RuntimeCapabilities,
   ScoredMemory,
 } from './types'
@@ -59,13 +60,44 @@ export interface MemoryStore {
   list(options?: MemoryListOptions): Promise<MemoryEntry[]>
   read(id: string): Promise<MemoryEntry | undefined>
   write(input: MemoryInput): Promise<MemoryEntry>
+  /** Synchronous write for use inside `transaction`. */
+  writeNow(input: MemoryInput): MemoryEntry
+  readNow(id: string): MemoryEntry | undefined
+  isSuppressedNow(description: string, body: string): boolean
   search(query: MemorySearchQuery): Promise<ScoredMemory[]>
   confirm(id: string): Promise<MemoryEntry | undefined>
   reject(id: string): Promise<boolean>
   correct(id: string, input: MemoryInput, reason?: string): Promise<MemoryEntry | undefined>
   forget(id: string): Promise<boolean>
+  /** Mark an old fact as replaced by a newer one, keeping it as history. */
+  supersede(
+    id: string,
+    replacementId: string,
+    relation?: 'supersedes' | 'corrects' | 'merged_into' | 'conflicts_with',
+    status?: 'superseded' | 'corrected',
+  ): Promise<boolean>
+  supersedeNow(
+    id: string,
+    replacementId: string,
+    relation: 'supersedes' | 'corrects' | 'merged_into' | 'conflicts_with',
+    status: 'superseded' | 'corrected',
+  ): boolean
+  /** Run synchronous store writes atomically; nested calls join the outer unit. */
+  transaction<T>(work: () => T): T
+  isSuppressed(description: string, body: string): Promise<boolean>
   clear(): Promise<void>
   stats(): Promise<MemoryStats>
+  setTemporalStatus(
+    id: string,
+    status: MemoryTemporalStatus,
+    now?: number,
+  ): Promise<MemoryEntry | undefined>
+  /** Scheduled events/promises that are overdue or due within the window. */
+  followUps(now?: number, limit?: number): Promise<MemoryEntry[]>
+  /** Apply due temporal transitions; returns how many memories changed. */
+  refreshTemporalStatuses(now?: number): Promise<number>
+  /** Reinforce only memories that were actually read or injected as used. */
+  reinforce(ids: string[], now?: number): Promise<void>
 }
 
 export interface ConversationStore {

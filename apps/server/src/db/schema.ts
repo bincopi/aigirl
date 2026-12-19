@@ -1,3 +1,5 @@
+import { createMemorySuppression } from '../memory/policy'
+
 import type { SqlDatabase } from './types'
 
 const SCHEMA = `
@@ -25,11 +27,52 @@ CREATE TABLE IF NOT EXISTS messages (
   emotion TEXT,
   created_at INTEGER NOT NULL,
   stored_at INTEGER NOT NULL,
+  favorite INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_conversation
   ON messages(conversation_id, created_at);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  message_id UNINDEXED,
+  conversation_id UNINDEXED,
+  search_text
+);
+
+-- Rolling context summary per character, so backups carry it server-side
+-- instead of only in one browser's localStorage.
+CREATE TABLE IF NOT EXISTS conversation_contexts (
+  character_id TEXT PRIMARY KEY,
+  conversation_id TEXT,
+  summary TEXT NOT NULL DEFAULT '',
+  covered_message_ids TEXT NOT NULL DEFAULT '[]',
+  version INTEGER NOT NULL DEFAULT 0,
+  estimated_tokens INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+-- Latest pre-import / pre-clear snapshot for rollback. One row only.
+CREATE TABLE IF NOT EXISTS backup_snapshots (
+  id TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  envelope TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS custom_characters (
+  id TEXT PRIMARY KEY,
+  card_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attachment_summaries (
+  character_id TEXT NOT NULL,
+  attachment_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (character_id, attachment_id)
+);
 
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
@@ -46,14 +89,25 @@ CREATE TABLE IF NOT EXISTS memories (
   sensitivity TEXT NOT NULL,
   needs_confirmation INTEGER NOT NULL,
   source_message_ids TEXT NOT NULL,
+  evidence TEXT,
+  pending_action TEXT,
   valid_from INTEGER,
   valid_until INTEGER,
+  event_at INTEGER,
+  due_at INTEGER,
+  temporal_status TEXT,
+  temporal_expression TEXT,
+  temporal_precision TEXT,
+  timezone TEXT,
+  recurrence_rule TEXT,
+  temporal_completed_at INTEGER,
   last_accessed_at INTEGER,
   access_count INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   superseded_by TEXT,
-  version INTEGER NOT NULL
+  version INTEGER NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_memories_status
@@ -61,6 +115,81 @@ CREATE INDEX IF NOT EXISTS idx_memories_status
 
 CREATE INDEX IF NOT EXISTS idx_memories_type_level
   ON memories(type, level);
+
+CREATE INDEX IF NOT EXISTS idx_memories_temporal
+  ON memories(character_id, temporal_status, due_at, event_at);
+
+-- Full-text index over CJK bigrams + Latin words (see memory/search-text.ts).
+-- Derived data only: it can always be rebuilt from memories.
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  memory_id UNINDEXED,
+  character_id UNINDEXED,
+  search_text
+);
+
+-- Actual provider usage per model call kind, so token cost is measured
+-- rather than estimated. No message content is stored here.
+CREATE TABLE IF NOT EXISTS model_usage (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_tokens INTEGER,
+  completion_tokens INTEGER,
+  total_tokens INTEGER,
+  cached_tokens INTEGER,
+  estimated_input_tokens INTEGER,
+  tool_rounds INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_usage_character
+  ON model_usage(character_id, created_at);
+
+-- Fingerprints of memories the user forgot or rejected. The plaintext is
+-- deleted; these hashes only stop the same fact being learned again.
+CREATE TABLE IF NOT EXISTS memory_suppressions (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  description_fingerprint TEXT NOT NULL,
+  body_fingerprint TEXT NOT NULL,
+  description_token_hashes TEXT NOT NULL,
+  body_token_hashes TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_suppressions_character
+  ON memory_suppressions(character_id, created_at);
+
+-- Durable post-turn extraction queue. A job is written before the model is
+-- called, so closing the app or a bad model response cannot silently lose the
+-- turn. Payload/result text is cleared once the job completes; only retry
+-- metadata remains. The idempotency key makes re-enqueueing one turn a no-op.
+CREATE TABLE IF NOT EXISTS memory_extraction_jobs (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  user_message_id TEXT NOT NULL,
+  assistant_message_id TEXT NOT NULL,
+  source_created_at INTEGER NOT NULL,
+  payload_json TEXT,
+  result_json TEXT,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL,
+  lease_until INTEGER,
+  model TEXT NOT NULL,
+  last_error TEXT,
+  saved_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  UNIQUE(character_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_extraction_jobs_due
+  ON memory_extraction_jobs(character_id, status, next_attempt_at, created_at);
 
 
 CREATE TABLE IF NOT EXISTS memory_versions (
@@ -292,5 +421,200 @@ export function prepareDatabase(db: SqlDatabase): void {
     if (!columns.some(column => column.name === 'attachments'))
       db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
     db.exec('PRAGMA user_version = 8')
+  }
+  if (version < 9) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_suppressions (
+        id TEXT PRIMARY KEY,
+        character_id TEXT NOT NULL,
+        description_fingerprint TEXT NOT NULL,
+        body_fingerprint TEXT NOT NULL,
+        description_token_hashes TEXT NOT NULL,
+        body_token_hashes TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_suppressions_character
+        ON memory_suppressions(character_id, created_at);
+    `)
+    // Older builds soft-deleted forgotten/rejected memories and kept their
+    // bodies in memories, memory_versions and backups. Convert each one to a
+    // suppression fingerprint, then remove every plaintext copy.
+    const deleted = db.prepare(`
+      SELECT id, character_id, description, body
+      FROM memories
+      WHERE status = 'deleted'
+    `).all() as Array<{ id: string, character_id: string, description: string, body: string }>
+    for (const row of deleted) {
+      const suppression = createMemorySuppression(row.description, row.body)
+      db.prepare(`
+        INSERT INTO memory_suppressions (
+          id, character_id, description_fingerprint, body_fingerprint,
+          description_token_hashes, body_token_hashes, reason, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'legacy-deleted', ?)
+      `).run(
+        globalThis.crypto.randomUUID(),
+        row.character_id,
+        suppression.descriptionFingerprint,
+        suppression.bodyFingerprint,
+        JSON.stringify(suppression.descriptionTokenHashes),
+        JSON.stringify(suppression.bodyTokenHashes),
+        Date.now(),
+      )
+      db.prepare('DELETE FROM memory_relations WHERE from_memory_id = ? OR to_memory_id = ?')
+        .run(row.id, row.id)
+      db.prepare('DELETE FROM memory_versions WHERE memory_id = ?').run(row.id)
+      db.prepare('DELETE FROM memories WHERE id = ?').run(row.id)
+    }
+    db.exec('PRAGMA user_version = 9')
+  }
+  if (version < 10) {
+    const memoryColumns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    if (!memoryColumns.some(column => column.name === 'evidence'))
+      db.exec('ALTER TABLE memories ADD COLUMN evidence TEXT')
+    if (!memoryColumns.some(column => column.name === 'pending_action'))
+      db.exec('ALTER TABLE memories ADD COLUMN pending_action TEXT')
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_extraction_jobs (
+        id TEXT PRIMARY KEY,
+        character_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        user_message_id TEXT NOT NULL,
+        assistant_message_id TEXT NOT NULL,
+        source_created_at INTEGER NOT NULL,
+        payload_json TEXT,
+        result_json TEXT,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        lease_until INTEGER,
+        model TEXT NOT NULL,
+        last_error TEXT,
+        saved_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        UNIQUE(character_id, idempotency_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_extraction_jobs_due
+        ON memory_extraction_jobs(character_id, status, next_attempt_at, created_at);
+    `)
+    db.exec('PRAGMA user_version = 10')
+  }
+  if (version < 11) {
+    const memoryColumns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    const additions: Array<[string, string]> = [
+      ['event_at', 'INTEGER'],
+      ['due_at', 'INTEGER'],
+      ['temporal_status', 'TEXT'],
+      ['temporal_expression', 'TEXT'],
+      ['temporal_precision', 'TEXT'],
+      ['timezone', 'TEXT'],
+      ['recurrence_rule', 'TEXT'],
+      ['temporal_completed_at', 'INTEGER'],
+    ]
+    for (const [column, type] of additions) {
+      if (!memoryColumns.some(item => item.name === column))
+        db.exec(`ALTER TABLE memories ADD COLUMN ${column} ${type}`)
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_memories_temporal
+        ON memories(character_id, temporal_status, due_at, event_at);
+      -- Best-effort backfill: old valid_from was usually the message time, so
+      -- only use it as an event time for event memories. Promises use an
+      -- existing valid_until as their due time when one was recorded.
+      UPDATE memories
+      SET event_at = COALESCE(event_at, valid_from),
+          temporal_status = COALESCE(temporal_status, 'scheduled'),
+          timezone = COALESCE(timezone, 'Asia/Shanghai')
+      WHERE type = 'event' AND status IN ('active', 'candidate');
+      UPDATE memories
+      SET due_at = COALESCE(due_at, valid_until),
+          temporal_status = COALESCE(temporal_status, 'scheduled'),
+          timezone = COALESCE(timezone, 'Asia/Shanghai')
+      WHERE type = 'promise' AND status IN ('active', 'candidate');
+      UPDATE memories
+      SET temporal_status = COALESCE(temporal_status, 'scheduled'),
+          timezone = COALESCE(timezone, 'Asia/Shanghai')
+      WHERE type = 'state' AND status IN ('active', 'candidate')
+        AND valid_until IS NOT NULL;
+    `)
+    db.exec('PRAGMA user_version = 11')
+  }
+  if (version < 12) {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        memory_id UNINDEXED,
+        character_id UNINDEXED,
+        search_text
+      );
+      CREATE TABLE IF NOT EXISTS model_usage (
+        id TEXT PRIMARY KEY,
+        character_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt_tokens INTEGER,
+        completion_tokens INTEGER,
+        total_tokens INTEGER,
+        cached_tokens INTEGER,
+        estimated_input_tokens INTEGER,
+        tool_rounds INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_model_usage_character
+        ON model_usage(character_id, created_at);
+    `)
+    db.exec('PRAGMA user_version = 12')
+  }
+  if (version < 13) {
+    const columns = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
+    if (!columns.some(column => column.name === 'favorite'))
+      db.exec('ALTER TABLE messages ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0')
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+        message_id UNINDEXED,
+        conversation_id UNINDEXED,
+        search_text
+      );
+      CREATE TABLE IF NOT EXISTS conversation_contexts (
+        character_id TEXT PRIMARY KEY,
+        conversation_id TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        covered_message_ids TEXT NOT NULL DEFAULT '[]',
+        version INTEGER NOT NULL DEFAULT 0,
+        estimated_tokens INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS backup_snapshots (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        envelope TEXT NOT NULL
+      );
+    `)
+    db.exec('PRAGMA user_version = 13')
+  }
+  if (version < 14) {
+    const columns = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    if (!columns.some(column => column.name === 'shared'))
+      db.exec('ALTER TABLE memories ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
+    db.exec('PRAGMA user_version = 14')
+  }
+  if (version < 15) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS custom_characters (
+        id TEXT PRIMARY KEY,
+        card_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS attachment_summaries (
+        character_id TEXT NOT NULL,
+        attachment_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (character_id, attachment_id)
+      );
+    `)
+    db.exec('PRAGMA user_version = 15')
   }
 }

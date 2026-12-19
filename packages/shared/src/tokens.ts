@@ -48,9 +48,15 @@ export const REQUEST_OVERHEAD_TOKENS = 350
  * Pre-flight budget checks and post-compaction re-checks must both use this,
  * otherwise one path under-counts and lets an over-budget request through.
  */
+/** Rough schema cost: read-only memory tools vs full write tools. */
+export function estimateToolSchemaTokens(mode: 'none' | 'read' | 'write'): number {
+  return mode === 'write' ? 900 : mode === 'read' ? 320 : 0
+}
+
 export function estimateRequestTokens(input: {
   systemPrompt: string
   messages: ReadonlyArray<{ content: string, createdAt?: number | undefined }>
+  toolMode?: 'none' | 'read' | 'write' | undefined
 }): number {
   const timestamped = input.messages.reduce(
     (total, message) => total + (message.createdAt ? TIMESTAMP_TOKEN_OVERHEAD : 0),
@@ -60,4 +66,5 @@ export function estimateRequestTokens(input: {
     + estimateMessagesTokens(input.messages)
     + timestamped
     + REQUEST_OVERHEAD_TOKENS
+    + estimateToolSchemaTokens(input.toolMode ?? 'none')
 }

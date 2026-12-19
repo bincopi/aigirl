@@ -19,8 +19,21 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
   const character = useChatStore(state => state.character)
   const emotion = useChatStore(state => state.emotion)
   const speaking = useChatStore(state => state.speaking)
-  const live2dModelId = useSettingsStore(state => state.live2dModel)
-  const live2dModel = findLive2DModel(live2dModelId)
+  const globalLive2dModelId = useSettingsStore(state => state.live2dModel)
+  const live2dModels = useSettingsStore(state => state.live2dModels)
+  // Per-character binding wins over the global pick, so switching people
+  // never leaves the wrong figure on stage.
+  const live2dModel = findLive2DModel(
+    live2dModels[character.id] ?? character.live2dModelId ?? globalLive2dModelId,
+  )
+  const hour = new Date().getHours()
+  const timeTint = hour < 6 || hour >= 22
+    ? 'rgba(20, 24, 60, 0.28)'
+    : hour < 9
+      ? 'rgba(255, 190, 120, 0.16)'
+      : hour >= 17
+        ? 'rgba(255, 140, 90, 0.18)'
+        : 'transparent'
   const chatBackground = useSettingsStore(state => state.chatBackground)
   const backgroundOpacity = useSettingsStore(state => state.backgroundOpacity)
   const showCharacter = useSettingsStore(state => state.showCharacter)
@@ -53,6 +66,11 @@ export function CharacterStage({ onOpenSettings, onSwitchCharacter }: CharacterS
           }}
         />
       )}
+      <div
+        className="stage-time-tint"
+        aria-hidden="true"
+        style={{ background: timeTint }}
+      />
       <div className="stage-glow" aria-hidden="true" />
       <div className="stage-window" aria-hidden="true" />
       <div className="stage-grain" aria-hidden="true" />

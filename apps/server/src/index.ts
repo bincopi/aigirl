@@ -54,7 +54,7 @@ const hub = new CharacterHub({
   localPresets,
 })
 
-const app = createApp({ hub })
+const app = createApp({ hub, accessToken: env.accessToken })
 
 /*
  * Serve the built single-page app from the same origin as the API.

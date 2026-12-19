@@ -24,6 +24,9 @@ import {
   isSensitiveFact,
   parseSummaryPayload,
 } from './summary'
+import { parseChineseTemporal } from '../memory/temporal'
+import { usageFromProvider } from '../usage'
+import type { ModelUsageStore } from '../usage'
 
 export interface ContextCompactionInput {
   messages: ChatHistoryMessage[]
@@ -59,6 +62,7 @@ interface ContextCompactorOptions {
   targetTokens: number
   keepRecentMessages: number
   summaryMaxTokens: number
+  usageStore?: ModelUsageStore | undefined
 }
 
 interface KeyedMessage extends ChatHistoryMessage {
@@ -207,6 +211,7 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       factsSaved += await this.saveFacts(
         payload.facts,
         batch.map(message => message.key),
+        Math.max(...batch.map(message => message.createdAt ?? 0)) || Date.now(),
       )
       remaining = remaining.slice(batch.length)
       batches += 1
@@ -288,6 +293,11 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       stream: false,
     })
 
+    this.options.usageStore?.record({
+      kind: 'compaction',
+      model: this.options.summaryModel || this.options.defaultModel,
+      ...usageFromProvider(completion.usage),
+    })
     const content = completion.choices[0]?.message?.content
     if (typeof content !== 'string' || !content.trim())
       return undefined
@@ -296,8 +306,15 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
   }
 
   private async saveFacts(
-    facts: Array<{ description: string, body: string }>,
+    facts: Array<{
+      description: string
+      body: string
+      type?: 'identity' | 'preference' | 'event' | 'relationship' | 'boundary' | 'promise' | 'profile' | 'state' | 'other'
+      temporalExpression?: string | null | undefined
+      tags?: string[] | undefined
+    }>,
     sourceMessageIds: string[],
+    referenceTime = Date.now(),
   ): Promise<number> {
     if (facts.length === 0)
       return 0
@@ -318,20 +335,43 @@ export class OpenAIContextCompactor implements ContextCompactorLike {
       const description = (fact.description.trim() || body.slice(0, 80)).slice(0, 150)
       if (isNearDuplicateFact(description, descriptions) || isNearDuplicateFact(body, bodies))
         continue
+      if (await this.options.memoryStore.isSuppressed(description, body))
+        continue
 
       try {
+        const type = fact.type ?? 'other'
+        const temporal = parseChineseTemporal(
+          fact.temporalExpression || `${description}\n${body}`,
+          referenceTime,
+          { type },
+        )
         await this.options.memoryStore.write({
-          type: 'other',
-          level: 2,
+          type,
+          level: type === 'promise' || type === 'boundary' ? 3 : 2,
           description,
           body,
           status: 'candidate',
           confidence: 0.7,
-          importance: 0.5,
-          stability: 90,
+          importance: type === 'promise' ? 0.9 : 0.5,
+          stability: type === 'promise' ? 365 : 90,
           sensitivity: isLifeSensitiveFact(`${description}\n${body}`) ? 'sensitive' : 'normal',
           needsConfirmation: true,
           sourceMessageIds,
+          tags: [...new Set([
+            ...(fact.tags ?? []),
+            type,
+            ...(temporal?.temporalExpression ? [temporal.temporalExpression] : []),
+          ])].slice(0, 8),
+          ...(temporal?.validFrom ? { validFrom: temporal.validFrom } : {}),
+          ...(temporal?.validUntil ? { validUntil: temporal.validUntil } : {}),
+          ...(temporal?.eventAt ? { eventAt: temporal.eventAt } : {}),
+          ...(temporal?.dueAt ? { dueAt: temporal.dueAt } : {}),
+          ...(temporal?.temporalStatus ? { temporalStatus: temporal.temporalStatus } : {}),
+          ...(temporal?.temporalExpression ? { temporalExpression: temporal.temporalExpression } : {}),
+          ...(temporal?.temporalPrecision ? { temporalPrecision: temporal.temporalPrecision } : {}),
+          ...(temporal?.timezone ? { timezone: temporal.timezone } : {}),
+          ...(temporal?.recurrence ? { recurrence: temporal.recurrence } : {}),
+          source: 'compactor',
         })
         descriptions.push(description)
         bodies.push(body)

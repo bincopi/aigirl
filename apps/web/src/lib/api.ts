@@ -1,5 +1,6 @@
 import type {
   CharacterListResponse,
+  ChatMessage,
   ChatStreamEvent,
   CompactRequest,
   CompactResponse,
@@ -7,14 +8,16 @@ import type {
   HealthResponse,
   MemoryEntry,
   MemoryInput,
+  MemorySourceContext,
   MemoryStats,
+  MemoryTemporalStatus,
   MemoryType,
   RelationshipSnapshot,
 } from '@aigirl/shared'
 
 import type { ChatAttachment } from '@aigirl/shared'
 
-import { characterHeaders } from './active-character'
+import { apiHeaders } from './api-headers'
 import { resolveUrl } from './server-base'
 
 const STREAM_IDLE_TIMEOUT_MS = 60_000
@@ -51,7 +54,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(resolveUrl(url), { headers: characterHeaders() })
+  const response = await fetch(resolveUrl(url), { headers: apiHeaders() })
   if (!response.ok)
     throw new Error(await readError(response))
   return await response.json() as T
@@ -63,7 +66,7 @@ export async function uploadAttachment(file: File): Promise<ChatAttachment> {
   form.append('file', file)
   const response = await fetch(resolveUrl('/api/v1/attachments'), {
     method: 'POST',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
     body: form,
   })
   if (!response.ok)
@@ -88,8 +91,8 @@ export function attachmentUrl(characterId: string, attachment: ChatAttachment): 
  */
 export async function fetchAttachmentBlob(characterId: string, attachment: ChatAttachment): Promise<string> {
   const response = await fetch(
-    `/api/v1/attachments/${encodeURIComponent(characterId)}/${encodeURIComponent(attachment.id)}`,
-    { headers: characterHeaders() },
+    resolveUrl(`/api/v1/attachments/${encodeURIComponent(characterId)}/${encodeURIComponent(attachment.id)}`),
+    { headers: apiHeaders() },
   )
   if (!response.ok)
     throw new Error(await readError(response))
@@ -118,19 +121,111 @@ export function fetchConversationHistory(): Promise<{
   return getJson('/api/v1/conversation')
 }
 
+export interface MessagePage {
+  messages: ChatMessage[]
+  total: number
+  nextCursor: string | null
+  conversationId: string | null
+}
+
+export async function fetchMessagePage(options: {
+  conversationId?: string | undefined
+  before?: string | undefined
+  beforeAt?: number | undefined
+  beforeId?: string | undefined
+  limit?: number | undefined
+  query?: string | undefined
+  date?: string | undefined
+  favoriteOnly?: boolean | undefined
+} = {}): Promise<MessagePage> {
+  const params = new URLSearchParams()
+  if (options.conversationId) params.set('conversationId', options.conversationId)
+  if (options.before) params.set('before', options.before)
+  if (options.beforeAt) params.set('beforeAt', String(options.beforeAt))
+  if (options.beforeId) params.set('beforeId', options.beforeId)
+  if (options.limit) params.set('limit', String(options.limit))
+  if (options.query) params.set('q', options.query)
+  if (options.date) params.set('date', options.date)
+  if (options.favoriteOnly) params.set('favorite', '1')
+  return await getJson<MessagePage>(`/api/v1/conversation/messages?${params.toString()}`)
+}
+
+export async function setMessageFavorite(id: string, favorite: boolean): Promise<void> {
+  const response = await fetch(resolveUrl(`/api/v1/conversation/messages/${encodeURIComponent(id)}/favorite`), {
+    method: 'POST',
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ favorite }),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+}
+
+export async function deleteMessage(id: string): Promise<void> {
+  const response = await fetch(resolveUrl(`/api/v1/conversation/messages/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    headers: apiHeaders(),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+}
+
+export async function deleteConversationHistory(): Promise<{
+  conversations: number
+  messages: number
+  attachments: number
+  attachmentFailures: number
+}> {
+  const response = await fetch(resolveUrl('/api/v1/conversation'), {
+    method: 'DELETE',
+    headers: apiHeaders(),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  return await response.json() as {
+    conversations: number
+    messages: number
+    attachments: number
+    attachmentFailures: number
+  }
+}
+
+export async function fetchLifeToday(): Promise<import('@aigirl/shared').LifeTodaySnapshot> {
+  return await getJson('/api/v1/life/today')
+}
+
 export function fetchRelationship(): Promise<RelationshipSnapshot> {
   return getJson<RelationshipSnapshot>('/api/v1/relationship')
 }
 
+export interface MemoryPage {
+  entries: MemoryEntry[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export async function fetchMemoryPage(options: {
+  limit?: number
+  offset?: number
+  query?: string
+} = {}): Promise<MemoryPage> {
+  const params = new URLSearchParams({
+    limit: String(options.limit ?? 200),
+    offset: String(options.offset ?? 0),
+  })
+  if (options.query?.trim())
+    params.set('q', options.query.trim())
+  return await getJson<MemoryPage>(`/api/v1/memory?${params.toString()}`)
+}
+
 export async function fetchMemory(): Promise<MemoryEntry[]> {
-  const body = await getJson<{ entries: MemoryEntry[] }>('/api/v1/memory')
-  return body.entries
+  return (await fetchMemoryPage()).entries
 }
 
 export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
   const response = await fetch(resolveUrl('/api/v1/memory'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(input),
   })
   if (!response.ok)
@@ -142,7 +237,7 @@ export async function createMemory(input: MemoryInput): Promise<MemoryEntry> {
 export async function deleteMemory(id: string): Promise<void> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}`), {
     method: 'DELETE',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -151,10 +246,27 @@ export async function deleteMemory(id: string): Promise<void> {
 export async function clearMemory(): Promise<void> {
   const response = await fetch(resolveUrl('/api/v1/memory'), {
     method: 'DELETE',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
+}
+
+export interface ModelUsageSummary {
+  kind: string
+  model: string
+  calls: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cachedTokens: number
+  estimatedInputTokens: number
+  toolRounds: number
+}
+
+export async function fetchModelUsage(days = 30): Promise<ModelUsageSummary[]> {
+  const body = await getJson<{ usage: ModelUsageSummary[] }>(`/api/v1/memory/usage?days=${days}`)
+  return body.usage
 }
 
 export async function fetchMemoryStats(): Promise<MemoryStats> {
@@ -164,7 +276,7 @@ export async function fetchMemoryStats(): Promise<MemoryStats> {
 export async function confirmMemory(id: string): Promise<MemoryEntry> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/confirm`), {
     method: 'POST',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -175,7 +287,7 @@ export async function confirmMemory(id: string): Promise<MemoryEntry> {
 export async function rejectMemory(id: string): Promise<void> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/reject`), {
     method: 'POST',
-    headers: characterHeaders(),
+    headers: apiHeaders(),
   })
   if (!response.ok)
     throw new Error(await readError(response))
@@ -190,7 +302,7 @@ export async function correctMemory(id: string, input: {
 }): Promise<MemoryEntry> {
   const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/correct`), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(input),
   })
   if (!response.ok)
@@ -206,7 +318,7 @@ export async function compactContext(input: {
 }): Promise<CompactResponse> {
   const response = await fetch(resolveUrl('/api/v1/compact'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       messages: input.messages,
       ...(input.context ? { context: input.context } : {}),
@@ -238,7 +350,7 @@ export async function streamChat(input: {
 }): Promise<void> {
   const response = await fetch(resolveUrl('/api/v1/chat'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...characterHeaders() },
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       messages: input.messages,
       ...(input.context ? { context: input.context } : {}),
@@ -309,4 +421,30 @@ export async function streamChat(input: {
     if (finished)
       await reader.cancel().catch(() => {})
   }
+}
+
+export async function setMemoryTemporalStatus(
+  id: string,
+  status: MemoryTemporalStatus,
+): Promise<MemoryEntry> {
+  const response = await fetch(resolveUrl(`/api/v1/memory/${encodeURIComponent(id)}/temporal`), {
+    method: 'POST',
+    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ status }),
+  })
+  if (!response.ok)
+    throw new Error(await readError(response))
+  const body = await response.json() as { entry: MemoryEntry }
+  return body.entry
+}
+
+export async function fetchMemoryFollowUps(): Promise<MemoryEntry[]> {
+  const body = await getJson<{ entries: MemoryEntry[] }>('/api/v1/memory/follow-ups')
+  return body.entries
+}
+
+export async function fetchMemorySource(id: string): Promise<MemorySourceContext> {
+  return await getJson<MemorySourceContext>(
+    `/api/v1/memory/${encodeURIComponent(id)}/source?radius=4`,
+  )
 }

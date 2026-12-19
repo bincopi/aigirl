@@ -137,6 +137,7 @@ export function Live2DStage({
     let model: Live2DModelType | null = null
     let app: Application | null = null
     let observer: ResizeObserver | null = null
+    let removePointerListeners: (() => void) | null = null
     let beforeModelUpdate: (() => void) | null = null
 
     const start = async () => {
@@ -288,6 +289,21 @@ export function Live2DStage({
       }
 
       const emotionValues = new Map<string, number>()
+      const gaze = { x: 0, y: 0, targetX: 0, targetY: 0 }
+      const onPointerMove = (event: PointerEvent) => {
+        gaze.targetX = Math.max(-1, Math.min(1, (event.clientX / window.innerWidth) * 2 - 1))
+        gaze.targetY = Math.max(-1, Math.min(1, 1 - (event.clientY / window.innerHeight) * 2))
+      }
+      const onPointerDown = () => {
+        // Light tap reaction: replay a motion; emotion params already ease.
+        void model?.motion('', 0).catch(() => undefined)
+      }
+      window.addEventListener('pointermove', onPointerMove)
+      container.addEventListener('pointerdown', onPointerDown)
+      removePointerListeners = () => {
+        window.removeEventListener('pointermove', onPointerMove)
+        container.removeEventListener('pointerdown', onPointerDown)
+      }
       let mouth = 0
       let mouthPhase = 0
       let lastFrame = performance.now()
@@ -354,6 +370,18 @@ export function Live2DStage({
 
         if (availableParameters.has('ParamMouthOpenY') && mouth > 0.004)
           core.addParameterValueById('ParamMouthOpenY', mouth)
+
+        const gazeEase = 1 - Math.exp(-delta / 180)
+        gaze.x += (gaze.targetX - gaze.x) * gazeEase
+        gaze.y += (gaze.targetY - gaze.y) * gazeEase
+        if (availableParameters.has('ParamEyeBallX'))
+          core.addParameterValueById('ParamEyeBallX', gaze.x * 0.8)
+        if (availableParameters.has('ParamEyeBallY'))
+          core.addParameterValueById('ParamEyeBallY', gaze.y * 0.6)
+        if (availableParameters.has('ParamAngleX'))
+          core.addParameterValueById('ParamAngleX', gaze.x * 12)
+        if (availableParameters.has('ParamAngleY'))
+          core.addParameterValueById('ParamAngleY', gaze.y * 8)
       }
 
       model.internalModel.on('beforeModelUpdate', beforeModelUpdate)
@@ -373,6 +401,7 @@ export function Live2DStage({
 
     return () => {
       cancelled = true
+      removePointerListeners?.()
       observer?.disconnect()
       observer = null
 

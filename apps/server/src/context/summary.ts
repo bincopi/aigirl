@@ -29,11 +29,14 @@ export const COMPACTION_SYSTEM_PROMPT = `你是一个角色扮演聊天系统的
 
 只输出一个合法 JSON 对象，不要 Markdown 代码块，不要解释。格式：
 {
-  "summary": "第三人称中文摘要，保留叙事连续性，不超过 1200 字",
+  "summary": "第三人称中文摘要，保留叙事连续性，不超过 800 字；已进入 facts 的稳定事实不要在 summary 里重复",
   "facts": [
     {
       "description": "不超过 80 字的索引描述",
-      "body": "一条稳定事实及必要上下文，不超过 300 字"
+      "body": "一条稳定事实及必要上下文，不超过 300 字",
+      "type": "identity|preference|event|relationship|boundary|promise|profile|state|other",
+      "temporalExpression": "用户原话中的时间表达，如下周二/去年/明天，没有则为 null",
+      "tags": ["用户将来可能用来提起这件事的说法，3-5 个"]
     }
   ],
   "openThreads": ["尚未完成的话题，最多 4 条"],
@@ -47,6 +50,12 @@ export const summaryPayloadSchema = z.object({
   facts: z.array(z.object({
     description: z.string().trim().max(150).default(''),
     body: z.string().trim().min(1).max(1000),
+    type: z.enum([
+      'identity', 'preference', 'event', 'relationship', 'boundary',
+      'promise', 'profile', 'state', 'other',
+    ]).default('other'),
+    temporalExpression: z.string().trim().max(80).nullable().optional(),
+    tags: z.array(z.string().trim().max(40)).max(8).default([]),
   })).max(3).default([]),
   openThreads: z.array(z.string().trim().min(1).max(200)).max(4).default([]),
   relationshipState: z.string().trim().max(300).default(''),
@@ -68,15 +77,26 @@ export function parseSummaryPayload(raw: string): SummaryPayload {
 }
 
 export function composeSummary(payload: SummaryPayload): string {
-  const parts = [payload.summary.trim()]
+  // Dedupe against facts: stable facts live in long-term memory, repeating
+  // them in the summary pays for the same tokens twice every turn.
+  const factTexts = payload.facts.map(fact => `${fact.description}${fact.body}`)
+  const sentences = payload.summary
+    .split(/(?<=[。！？])/)
+    .map(sentence => sentence.trim())
+    .filter(Boolean)
+    .filter(sentence => !factTexts.some(fact => (
+      sentence.length >= 8 && fact.includes(sentence.slice(0, Math.min(20, sentence.length)))
+    )))
+  const parts = [sentences.join('') || payload.summary.trim()]
 
   if (payload.relationshipState)
     parts.push(`关系状态：${payload.relationshipState}`)
 
-  if (payload.openThreads.length > 0)
-    parts.push(`未完成的话题：${payload.openThreads.join('；')}`)
+  const openThreads = [...new Set(payload.openThreads)]
+  if (openThreads.length > 0)
+    parts.push(`未完成的话题：${openThreads.join('；')}`)
 
-  return parts.join('\n').slice(0, 2400)
+  return parts.join('\n').slice(0, 1600)
 }
 
 export function buildCompactionUserPrompt(input: {
@@ -88,6 +108,7 @@ export function buildCompactionUserPrompt(input: {
     messages: input.messages.map(message => ({
       role: message.role,
       content: message.content,
+      ...(message.createdAt ? { createdAt: new Date(message.createdAt).toISOString() } : {}),
     })),
   }, null, 2)
 }

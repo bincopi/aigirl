@@ -17,20 +17,29 @@ const configSchema = z.object({
   OPENAI_API_KEY: z.string().trim().optional(),
   OPENAI_BASE_URL: z.string().trim().url().default('https://api.openai.com/v1'),
   OPENAI_MODEL: z.string().trim().min(1).default('gpt-4o-mini'),
+  FALLBACK_MODEL: z.string().trim().optional().transform(value => value || undefined),
   // Which character card this process runs. Memory, relationship, life and
   // conversation rows are keyed by character id, so switching keeps the old
   // character's data intact and simply loads the other one.
   CHARACTER_ID: z.string().trim().min(1).default('mai'),
+  // Optional passphrase for the HTTP API. Required by the desktop entry when
+  // HOST is not loopback; the phone's in-app Worker does not expose a socket.
+  ACCESS_TOKEN: z.string().trim().min(8).optional().transform(value => value || undefined),
   ENABLE_MEMORY_TOOLS: z.string().trim().default('true').transform(value => value !== 'false'),
   AUTO_COMPACT: z.string().trim().default('true').transform(value => value !== 'false'),
   CONTEXT_BUDGET_TOKENS: z.coerce.number().int().min(1000).max(200000).default(12000),
   CONTEXT_TARGET_TOKENS: z.coerce.number().int().min(500).max(100000).default(7000),
   KEEP_RECENT_MESSAGES: z.coerce.number().int().min(2).max(80).default(24),
-  SUMMARY_MAX_TOKENS: z.coerce.number().int().min(100).max(4000).default(600),
+  SUMMARY_MAX_TOKENS: z.coerce.number().int().min(100).max(4000).default(450),
   SUMMARY_MODEL: z.string().trim().optional(),
   MEMORY_EXTRACTION_ENABLED: z.string().trim().default('true').transform(value => value !== 'false'),
   MEMORY_EXTRACTION_MODEL: z.string().trim().optional(),
   MEMORY_EXTRACTION_MAX_CANDIDATES: z.coerce.number().int().min(1).max(3).default(3),
+  // Batch extraction: one model call per N turns (or after idle), instead of
+  // a second call on every turn. Explicit “记住” still flushes immediately.
+  MEMORY_EXTRACTION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
+  MEMORY_EXTRACTION_IDLE_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+  MEMORY_TOKEN_BUDGET: z.coerce.number().int().min(100).max(4000).default(400),
 
   /*
    * Speech synthesis.
@@ -90,6 +99,7 @@ export interface AppConfig {
   readonly openaiApiKey: string | undefined
   readonly openaiBaseUrl: string
   readonly openaiModel: string
+  readonly fallbackModel: string | undefined
   readonly enableMemoryTools: boolean
   readonly autoCompact: boolean
   readonly contextBudgetTokens: number
@@ -100,7 +110,11 @@ export interface AppConfig {
   readonly memoryExtractionEnabled: boolean
   readonly memoryExtractionModel: string | undefined
   readonly memoryExtractionMaxCandidates: number
+  readonly memoryExtractionBatchSize: number
+  readonly memoryExtractionIdleMs: number
+  readonly memoryTokenBudget: number
   readonly characterId: string
+  readonly accessToken: string | undefined
   readonly ttsProvider: 'auto' | 'edge' | 'azure' | 'http'
   readonly ttsVoice: string
   readonly ttsStyle: string
@@ -123,6 +137,7 @@ export function parseAppConfig(raw: Record<string, string | undefined>): AppConf
     openaiApiKey: value.OPENAI_API_KEY,
     openaiBaseUrl: value.OPENAI_BASE_URL,
     openaiModel: value.OPENAI_MODEL,
+    fallbackModel: value.FALLBACK_MODEL,
     enableMemoryTools: value.ENABLE_MEMORY_TOOLS,
     autoCompact: value.AUTO_COMPACT,
     contextBudgetTokens: value.CONTEXT_BUDGET_TOKENS,
@@ -133,7 +148,11 @@ export function parseAppConfig(raw: Record<string, string | undefined>): AppConf
     memoryExtractionEnabled: value.MEMORY_EXTRACTION_ENABLED,
     memoryExtractionModel: value.MEMORY_EXTRACTION_MODEL,
     memoryExtractionMaxCandidates: value.MEMORY_EXTRACTION_MAX_CANDIDATES,
+    memoryExtractionBatchSize: value.MEMORY_EXTRACTION_BATCH_SIZE,
+    memoryExtractionIdleMs: value.MEMORY_EXTRACTION_IDLE_MS,
+    memoryTokenBudget: value.MEMORY_TOKEN_BUDGET,
     characterId: value.CHARACTER_ID,
+    accessToken: value.ACCESS_TOKEN,
     ttsProvider: value.TTS_PROVIDER,
     ttsVoice: value.TTS_VOICE,
     ttsStyle: value.TTS_STYLE,
@@ -143,5 +162,22 @@ export function parseAppConfig(raw: Record<string, string | undefined>): AppConf
     ttsHttpKey: value.TTS_HTTP_KEY,
     ttsHttpModel: value.TTS_HTTP_MODEL,
     ttsHttpVoices: value.TTS_HTTP_VOICES,
+  }
+}
+
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
+
+/**
+ * The API can read and delete memory and spend model quota, so a non-loopback
+ * bind without a passphrase is a configuration error, not a warning to scroll
+ * past. A tunnel that terminates on loopback (for example Cloudflare Access)
+ * remains usable without ACCESS_TOKEN because HOST stays loopback.
+ */
+export function assertAccessTokenForHost(host: string, accessToken: string | undefined): void {
+  if (!LOOPBACK_HOSTS.has(host.trim().toLowerCase()) && !accessToken) {
+    throw new Error(
+      'HOST 不是本机地址时必须设置 ACCESS_TOKEN（至少 8 个字符），并在 App 的设置里填写同一口令。',
+    )
   }
 }

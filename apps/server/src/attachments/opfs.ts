@@ -10,6 +10,8 @@ import {
 } from './core'
 
 import type { ChatAttachment } from '@aigirl/shared'
+
+import { extractDocumentText } from './documents'
 import type { AttachmentStoreLike, SavedAttachment } from './types'
 
 /**
@@ -75,11 +77,45 @@ export class OpfsAttachmentStore implements AttachmentStoreLike {
     }
   }
 
-  async loadText(characterId: string, attachment: ChatAttachment): Promise<string | undefined> {
+  async delete(characterId: string, id: string): Promise<void> {
+    if (!CHARACTER_PATTERN.test(characterId) || !ATTACHMENT_ID_PATTERN.test(id))
+      return
+    try {
+      const directory = await this.characterDir(characterId, false)
+      await Promise.allSettled([
+        directory.removeEntry(id),
+        directory.removeEntry(`${id}.json`),
+      ])
+    }
+    catch {
+      // No character directory means there is nothing left to delete.
+    }
+  }
+
+  async restore(characterId: string, attachment: ChatAttachment, bytes: Uint8Array): Promise<void> {
+    if (!CHARACTER_PATTERN.test(characterId) || !ATTACHMENT_ID_PATTERN.test(attachment.id))
+      throw new Error('附件 id 不合法。')
+    assertAcceptableSize(bytes.length)
+    const directory = await this.characterDir(characterId, true)
+    await writeFile(await directory.getFileHandle(attachment.id, { create: true }), copyBytes(bytes))
+    await writeFile(
+      await directory.getFileHandle(`${attachment.id}.json`, { create: true }),
+      new TextEncoder().encode(JSON.stringify(attachment)),
+    )
+  }
+
+  async loadText(characterId: string, attachment: ChatAttachment, query = ''): Promise<string | undefined> {
     if (attachment.kind !== 'text')
       return undefined
     const loaded = await this.load(characterId, attachment.id)
-    return loaded ? loadTextFromBytes(loaded.attachment, loaded.bytes) : undefined
+    if (!loaded)
+      return undefined
+    const extracted = await extractDocumentText(
+      loaded.attachment.name,
+      loaded.attachment.mimeType,
+      loaded.bytes,
+    )
+    return loadTextFromBytes(loaded.attachment, loaded.bytes, extracted, query)
   }
 }
 

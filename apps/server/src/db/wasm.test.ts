@@ -40,10 +40,15 @@ describe('schema and migrations on sqlite-wasm', () => {
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>
     const names = tables.map(row => row.name)
-    for (const table of ['memories', 'messages', 'conversations', 'life_events', 'relationship_state', 'life_share_queue'])
+    const expectedTables = [
+      'memories', 'memory_suppressions', 'memory_extraction_jobs', 'messages',
+      'conversations', 'life_events', 'relationship_state', 'life_share_queue',
+      'memories_fts', 'model_usage', 'messages_fts', 'conversation_contexts', 'backup_snapshots', 'custom_characters', 'attachment_summaries',
+    ]
+    for (const table of expectedTables)
       expect(names).toContain(table)
-    expect(names).toHaveLength(14)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(names).toHaveLength(33)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
     // An in-memory database cannot use a journal file, so the schema's
     // `PRAGMA journal_mode = WAL` reports `memory` here and WAL on a phone.
     expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'memory' })

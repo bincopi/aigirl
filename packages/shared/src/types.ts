@@ -41,6 +41,7 @@ export interface ChatMessage {
   replyStatus?: 'pending' | 'answered' | 'failed' | 'stopped' | 'asleep' | undefined
   /** Files sent with this message; see `ChatAttachment`. */
   attachments?: ChatAttachment[] | undefined
+  favorite?: boolean | undefined
 }
 
 export interface ChatHistoryMessage {
@@ -171,6 +172,47 @@ export type MemoryStatus = (typeof MEMORY_STATUSES)[number]
 
 export type MemorySensitivity = 'normal' | 'sensitive'
 
+export const MEMORY_TEMPORAL_STATUSES = ['scheduled', 'done', 'cancelled', 'expired'] as const
+export type MemoryTemporalStatus = (typeof MEMORY_TEMPORAL_STATUSES)[number]
+
+export const MEMORY_TEMPORAL_PRECISIONS = ['exact', 'day', 'month', 'year', 'approx'] as const
+export type MemoryTemporalPrecision = (typeof MEMORY_TEMPORAL_PRECISIONS)[number]
+
+export const MEMORY_RECURRENCE_FREQUENCIES = ['daily', 'weekly', 'monthly', 'yearly'] as const
+export type MemoryRecurrenceFrequency = (typeof MEMORY_RECURRENCE_FREQUENCIES)[number]
+
+export interface MemoryRecurrence {
+  frequency: MemoryRecurrenceFrequency
+  interval: number
+  until?: number | undefined
+}
+
+/** What an extracted fact should do to the memories that already exist. */
+export const MEMORY_EXTRACTION_ACTIONS = [
+  'create',
+  'update',
+  'correct',
+  'merge',
+  'ignore',
+  'conflict',
+] as const
+
+export type MemoryExtractionAction = (typeof MEMORY_EXTRACTION_ACTIONS)[number]
+
+/**
+ * A replacement that is waiting for the user to confirm the new fact.
+ *
+ * The old memory stays active while the candidate is pending. Confirming the
+ * candidate applies this action in the same transaction, so the two versions
+ * never both count as current facts.
+ */
+export interface MemoryPendingAction {
+  action: Exclude<MemoryExtractionAction, 'create' | 'ignore'>
+  targetMemoryId?: string | undefined
+  relatedMemoryIds: string[]
+  reason?: string | undefined
+}
+
 export interface MemoryEntry {
   id: string
   type: MemoryType
@@ -185,15 +227,34 @@ export interface MemoryEntry {
   sensitivity: MemorySensitivity
   needsConfirmation: boolean
   sourceMessageIds: string[]
+  /** Exact user wording that produced this memory, when extraction supplied it. */
+  evidence?: string | undefined
+  /** Replacement/conflict resolution to apply if this candidate is confirmed. */
+  pendingAction?: MemoryPendingAction | undefined
   validFrom?: number | undefined
   validUntil?: number | undefined
+  /** When an event happens/happened, distinct from when the fact was learned. */
+  eventAt?: number | undefined
+  /** When a promise/reminder is due. */
+  dueAt?: number | undefined
+  temporalStatus?: MemoryTemporalStatus | undefined
+  /** Original wording such as “下周二” or “去年”, kept for auditability. */
+  temporalExpression?: string | undefined
+  temporalPrecision?: MemoryTemporalPrecision | undefined
+  timezone?: string | undefined
+  recurrence?: MemoryRecurrence | undefined
+  temporalCompletedAt?: number | undefined
   lastAccessedAt?: number | undefined
   accessCount: number
   createdAt: number
   updatedAt: number
   supersededBy?: string | undefined
   version: number
+  /** User explicitly marked this basic profile fact shareable across characters. */
+  shared?: boolean | undefined
 }
+
+export type MemoryWriteSource = 'manual' | 'extractor' | 'tool' | 'compactor' | 'system'
 
 export interface MemoryInput {
   id?: string | undefined
@@ -207,39 +268,82 @@ export interface MemoryInput {
   importance?: number | undefined
   stability?: number | undefined
   sensitivity?: MemorySensitivity | undefined
+  shared?: boolean | undefined
   needsConfirmation?: boolean | undefined
   sourceMessageIds?: string[] | undefined
+  evidence?: string | undefined
+  pendingAction?: MemoryPendingAction | undefined
   validFrom?: number | undefined
   validUntil?: number | undefined
+  eventAt?: number | undefined
+  dueAt?: number | undefined
+  temporalStatus?: MemoryTemporalStatus | undefined
+  temporalExpression?: string | undefined
+  temporalPrecision?: MemoryTemporalPrecision | undefined
+  timezone?: string | undefined
+  recurrence?: MemoryRecurrence | undefined
+  temporalCompletedAt?: number | undefined
   createdAt?: number | undefined
   updatedAt?: number | undefined
+  /** Internal provenance used by the server-side write policy; not accepted from the memory API. */
+  source?: MemoryWriteSource | undefined
+  /** The user explicitly asked for this fact to be remembered. */
+  explicitUserRequest?: boolean | undefined
+  /** A person re-adding a forgotten fact by hand overrides its suppression fingerprint. */
+  allowSuppressed?: boolean | undefined
 }
 
 export interface MemoryListOptions {
   status?: MemoryStatus | 'all' | MemoryStatus[]
   types?: MemoryType[]
   limit?: number
+  offset?: number | undefined
+  /** Full-text query over description/body/tags/evidence. */
+  query?: string | undefined
+  /** Reference time for lazy temporal-status transitions. */
+  now?: number | undefined
 }
 
 export interface MemorySearchQuery {
   text?: string
+  /** Recent conversation context, weighted below the latest message. */
+  contextText?: string | undefined
   types?: MemoryType[]
   levels?: number[]
   limit?: number
   now?: number
+  /** Search itself never reinforces; only actual reads/use do. */
+  reinforce?: boolean | undefined
+  /** Include done/cancelled/expired temporal memories at full weight. */
+  includeTemporalHistory?: boolean | undefined
+  /** Explicit memory search may surface weak FTS matches chat recall rejects. */
+  includeWeakMatches?: boolean | undefined
 }
+
+export type MemoryRecallLayer = 'core' | 'followup' | 'topic' | 'experience'
 
 export interface ScoredMemory {
   memory: MemoryEntry
   score: number
   relevance: number
   freshness: number
+  layer?: MemoryRecallLayer | undefined
+}
+
+export interface MemorySourceContext {
+  memoryId: string
+  evidence?: string | undefined
+  conversationId: string | null
+  focusMessageId: string | null
+  messages: ChatMessage[]
+  missingMessageIds: string[]
 }
 
 export interface MemoryStats {
   active: number
   candidates: number
   total: number
+  followUps?: number | undefined
 }
 
 export interface RuntimeCapabilities {

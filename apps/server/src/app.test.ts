@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -912,6 +912,100 @@ describe('attachments', () => {
     expect((await response.json() as { error: { code: string } }).error.code).toBe('EMPTY_MESSAGE')
   })
 
+  it('returns surrounding source messages for a memory without crossing characters', async () => {
+    const { app, memoryStore, conversationStore, hub } = await createTestApp()
+    conversationStore.ensureConversation('conv-source', 'mai')
+    const messages = [
+      { id: 'm-1', role: 'user' as const, content: '我最近在准备面试。', createdAt: 1000 },
+      { id: 'm-2', role: 'assistant' as const, content: '什么时候？', createdAt: 2000 },
+      { id: 'm-3', role: 'user' as const, content: '我下周二面试。', createdAt: 3000 },
+      { id: 'm-4', role: 'assistant' as const, content: '那我陪你准备。', createdAt: 4000 },
+      { id: 'm-5', role: 'user' as const, content: '好。', createdAt: 5000 },
+    ]
+    for (const message of messages)
+      conversationStore.upsertMessage({ ...message, conversationId: 'conv-source' })
+
+    const entry = await memoryStore.write({
+      type: 'event',
+      description: '下周二面试',
+      body: '用户下周二面试。',
+      status: 'candidate',
+      source: 'manual',
+      evidence: '我下周二面试',
+      sourceMessageIds: ['m-3', 'm-4', 'missing-message'],
+    })
+
+    const response = await app.request(`/api/v1/memory/${entry.id}/source?radius=1`)
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      conversationId: string
+      focusMessageId: string
+      evidence: string
+      messages: Array<{ id: string }>
+      missingMessageIds: string[]
+    }
+    expect(body).toMatchObject({
+      conversationId: 'conv-source',
+      focusMessageId: 'm-3',
+      evidence: '我下周二面试',
+      missingMessageIds: ['missing-message'],
+    })
+    expect(body.messages.map(message => message.id)).toEqual(['m-2', 'm-3', 'm-4'])
+
+    // The same message ids under another character must not resolve.
+    const other = hub.resolve('second')
+    expect(other.conversationStore.sourceContext('second', ['m-3'])).toMatchObject({
+      conversationId: null,
+      focusMessageId: null,
+      messages: [],
+      missingMessageIds: ['m-3'],
+    })
+  })
+
+  it('thoroughly deletes server history and attachment bytes', async () => {
+    const { app, database, attachmentsDir } = await createAttachmentApp()
+    const uploaded = await (await upload(app, 'notes.txt', 'text/plain', 'secret notes')).json() as {
+      attachment: { id: string, kind: string, name: string, mimeType: string, size: number }
+    }
+    database.prepare(`
+      INSERT INTO conversations (id, character_id, created_at, updated_at)
+      VALUES ('conv-delete', 'mai', 1, 1), ('conv-keep', 'second', 1, 1)
+    `).run()
+    database.prepare(`
+      INSERT INTO messages (id, conversation_id, role, content, attachments, emotion, created_at, stored_at)
+      VALUES ('msg-delete', 'conv-delete', 'user', '删掉我', ?, NULL, 1, 1),
+             ('msg-keep', 'conv-keep', 'user', '保留我', '[]', NULL, 1, 1)
+    `).run(JSON.stringify([uploaded.attachment]))
+    database.prepare(`
+      INSERT INTO memory_extraction_jobs (
+        id, character_id, idempotency_key, user_message_id, assistant_message_id,
+        source_created_at, payload_json, status, attempts, next_attempt_at,
+        model, saved_count, created_at, updated_at
+      ) VALUES
+        ('job-delete', 'mai', 'key-delete', 'msg-delete', 'a-delete', 1, '{"secret":true}', 'pending', 0, 1, 'test', 0, 1, 1),
+        ('job-keep', 'second', 'key-keep', 'msg-keep', 'a-keep', 1, '{"secret":true}', 'pending', 0, 1, 'test', 0, 1, 1)
+    `).run()
+
+    const response = await app.request('/api/v1/conversation', { method: 'DELETE' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      conversations: 1,
+      messages: 1,
+      attachments: 1,
+      attachmentFailures: 0,
+    })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM conversations WHERE character_id = 'mai'").get())
+      .toMatchObject({ count: 0 })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM messages WHERE id = 'msg-keep'").get())
+      .toMatchObject({ count: 1 })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM memory_extraction_jobs WHERE id = 'job-delete'").get())
+      .toMatchObject({ count: 0 })
+    expect(database.prepare("SELECT COUNT(*) AS count FROM memory_extraction_jobs WHERE id = 'job-keep'").get())
+      .toMatchObject({ count: 1 })
+    await expect(readFile(join(attachmentsDir, 'mai', uploaded.attachment.id))).rejects.toThrow()
+    await expect(readFile(join(attachmentsDir, 'mai', `${uploaded.attachment.id}.json`))).rejects.toThrow()
+  })
+
   it('serves no attachment for a character that owns none', async () => {
     const { app } = await createAttachmentApp()
     const uploaded = await (await upload(app, 'a.txt', 'text/plain', 'hi')).json() as {
@@ -919,5 +1013,67 @@ describe('attachments', () => {
     }
     const response = await app.request(`/api/v1/attachments/second/${uploaded.attachment.id}`)
     expect(response.status).toBe(404)
+  })
+})
+
+
+describe('access token', () => {
+  it('requires the configured passphrase for API requests', async () => {
+    const { hub } = await createTestApp()
+    const app = createApp({ hub, accessToken: 'correct horse' })
+
+    const missing = await app.request('/api/v1/health')
+    expect(missing.status).toBe(401)
+    expect((await missing.json() as { error: { code: string } }).error.code)
+      .toBe('ACCESS_TOKEN_REQUIRED')
+
+    const wrong = await app.request('/api/v1/health', {
+      headers: { 'X-Aigirl-Access-Token': 'wrong horse!' },
+    })
+    expect(wrong.status).toBe(401)
+
+    const header = await app.request('/api/v1/health', {
+      headers: { 'X-Aigirl-Access-Token': 'correct horse' },
+    })
+    expect(header.status).toBe(200)
+
+    const bearer = await app.request('/api/v1/health', {
+      headers: { Authorization: 'Bearer correct horse' },
+    })
+    expect(bearer.status).toBe(200)
+
+    const preflight = await app.request('/api/v1/health', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:5173',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'x-aigirl-access-token',
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('X-Aigirl-Access-Token')
+  })
+
+  it('surfaces due follow-ups as proactive candidates, nothing random', async () => {
+    const { app } = await createTestApp()
+    const empty = await app.request('/api/v1/proactive')
+    expect(empty.status).toBe(200)
+    const emptyBody = await empty.json() as { items: unknown[] }
+    expect(emptyBody.items).toEqual([])
+
+    await app.request('/api/v1/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'promise',
+        description: '交房租',
+        body: '提醒用户交房租。',
+        dueAt: Date.now() - 60_000,
+        temporalStatus: 'scheduled',
+      }),
+    })
+    const response = await app.request('/api/v1/proactive')
+    const body = await response.json() as { items: Array<{ kind: string, text: string }> }
+    expect(body.items.some(item => item.kind === 'followup' && item.text.includes('交房租'))).toBe(true)
   })
 })

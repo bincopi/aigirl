@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { openDatabase } from '../db/database'
+import { prepareDatabase } from '../db/schema'
 import { SqliteMemoryStore } from './sqlite-store'
 
 const temporaryDirectories: string[] = []
@@ -62,6 +63,33 @@ describe('SqliteMemoryStore', () => {
     expect((await reopenedStore.list())[0]?.description).toContain('冰的')
   })
 
+  it('migrates a v9 database to extraction jobs and pending actions', async () => {
+    const { database, store } = await createStore()
+    const entry = await store.write({
+      type: 'preference',
+      description: '喜欢乌龙茶',
+      body: '用户喜欢乌龙茶。',
+      status: 'active',
+      source: 'manual',
+    })
+    database.exec(`
+      DROP TABLE memory_extraction_jobs;
+      ALTER TABLE memories DROP COLUMN evidence;
+      ALTER TABLE memories DROP COLUMN pending_action;
+      PRAGMA user_version = 9;
+    `)
+
+    prepareDatabase(database)
+
+    expect(database.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 15 })
+    const columns = database.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+    expect(columns.map(column => column.name)).toEqual(expect.arrayContaining(['evidence', 'pending_action', 'event_at', 'due_at', 'temporal_status']))
+    expect(database.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_extraction_jobs'",
+    ).get()).toMatchObject({ name: 'memory_extraction_jobs' })
+    expect(await store.read(entry.id)).toMatchObject({ description: '喜欢乌龙茶' })
+  })
+
   it('keeps candidates out of retrieval until confirmed', async () => {
     const { store } = await createStore()
     const candidate = await store.write({
@@ -105,7 +133,7 @@ describe('SqliteMemoryStore', () => {
     expect(oldAfter?.supersededBy).toBe(corrected?.id)
   })
 
-  it('ranks relevant active memories and reinforces accessed ones', async () => {
+  it('ranks relevant active memories without reinforcing on search alone', async () => {
     const { store } = await createStore()
     const tea = await store.write({
       type: 'preference',
@@ -126,6 +154,8 @@ describe('SqliteMemoryStore', () => {
     expect(results[0]?.memory.id).toBe(tea.id)
     expect(results[0]?.relevance).toBeGreaterThan(0)
 
+    expect((await store.read(tea.id))?.accessCount).toBe(0)
+    await store.reinforce([tea.id])
     const accessed = await store.read(tea.id)
     expect(accessed?.accessCount).toBe(1)
     expect(accessed?.stability).toBeGreaterThan(30)
@@ -154,7 +184,7 @@ describe('SqliteMemoryStore', () => {
     expect(untouched?.stability).toBe(30)
 
     const matched = await store.read(tea.id)
-    expect(matched?.accessCount).toBe(1)
+    expect(matched?.accessCount).toBe(0)
   })
 
   it('caps stability growth so an event cannot become permanent', async () => {
@@ -169,8 +199,10 @@ describe('SqliteMemoryStore', () => {
       stability: 60,
     })
 
-    for (let index = 0; index < 120; index += 1)
-      await store.search({ text: '法院那边怎么样了', limit: 5 })
+    for (let index = 0; index < 120; index += 1) {
+      const found = await store.search({ text: '法院那边怎么样了', limit: 5 })
+      await store.reinforce(found.map(item => item.memory.id))
+    }
 
     const reinforced = await store.read(event.id)
     expect(reinforced?.accessCount).toBe(120)
@@ -341,6 +373,108 @@ describe('retrieval relevance', () => {
   })
 })
 
+describe('forgetting and write policy', () => {
+  it('purges forgotten plaintext and suppresses re-learning it', async () => {
+    const { database, store } = await createStore()
+    const entry = await store.write({
+      type: 'event',
+      description: '用户去法院提交资料',
+      body: '用户今天去法院提交资料。',
+    })
+    await store.write({
+      id: entry.id,
+      description: '用户去法院提交资料',
+      body: '用户今天下午去法院提交资料。',
+    })
+
+    expect(await store.forget(entry.id)).toBe(true)
+    expect(await store.read(entry.id)).toBeUndefined()
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memories').get()).toMatchObject({ count: 0 })
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_versions').get()).toMatchObject({ count: 0 })
+    const suppressions = database.prepare('SELECT * FROM memory_suppressions').all() as Array<Record<string, unknown>>
+    expect(suppressions).toHaveLength(1)
+    expect(JSON.stringify(suppressions)).not.toContain('法院')
+    expect(await store.isSuppressed('用户去法院提交资料', '用户去法院提交资料。')).toBe(true)
+
+    await expect(store.write({
+      type: 'event',
+      description: '用户去法院提交资料',
+      body: '用户去法院提交资料。',
+      source: 'extractor',
+    })).rejects.toThrow(/已被遗忘或拒绝/)
+
+    // A person deliberately re-adding it by hand restores the fact and
+    // removes the suppression fingerprint.
+    const restored = await store.write({
+      type: 'event',
+      description: '用户去法院提交资料',
+      body: '用户去法院提交资料。',
+      source: 'manual',
+      allowSuppressed: true,
+    })
+    expect(restored.status).toBe('active')
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_suppressions').get()).toMatchObject({ count: 0 })
+  })
+
+  it('purges rejected candidates instead of soft-deleting them', async () => {
+    const { database, store } = await createStore()
+    const candidate = await store.write({
+      type: 'profile',
+      description: '用户最近换了工作',
+      body: '用户说自己最近换了工作。',
+      status: 'candidate',
+      needsConfirmation: true,
+    })
+
+    expect(await store.reject(candidate.id)).toBe(true)
+    expect(await store.list({ status: 'all' })).toEqual([])
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_versions').get()).toMatchObject({ count: 0 })
+    expect(await store.isSuppressed(candidate.description, candidate.body)).toBe(true)
+  })
+
+  it('applies the same sensitive policy to tool and manual writes', async () => {
+    const { store } = await createStore()
+    await expect(store.write({
+      type: 'profile',
+      description: '联系方式',
+      body: '13800138000',
+      status: 'active',
+      needsConfirmation: false,
+      source: 'tool',
+    })).rejects.toThrow(/敏感信息/)
+
+    const manual = await store.write({
+      type: 'profile',
+      description: '联系方式',
+      body: '13800138000',
+      status: 'active',
+      source: 'manual',
+    })
+    expect(manual).toMatchObject({ status: 'candidate', sensitivity: 'sensitive', needsConfirmation: true })
+
+    const identity = await store.write({
+      type: 'identity',
+      description: '用户是建筑工程师',
+      body: '用户说自己是建筑工程师。',
+      confidence: 0.99,
+      needsConfirmation: false,
+      source: 'tool',
+    })
+    expect(identity.status).toBe('candidate')
+  })
+
+  it('clearing memory also clears suppression fingerprints', async () => {
+    const { database, store } = await createStore()
+    const entry = await store.write({
+      description: '喜欢乌龙茶',
+      body: '用户喜欢无糖乌龙茶。',
+    })
+    await store.forget(entry.id)
+    await store.clear()
+    expect(database.prepare('SELECT COUNT(*) AS count FROM memory_suppressions').get()).toMatchObject({ count: 0 })
+  })
+})
+
 describe('character isolation', () => {
   it('keeps one character out of another character\'s memories', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'aigirl-isolation-'))
@@ -426,5 +560,194 @@ describe('character isolation', () => {
 
     const mai = new SqliteMemoryStore(database, { characterId: 'mai' })
     expect((await mai.list()).map(entry => entry.id)).toEqual(['legacy-mai-1'])
+  })
+  it('transitions temporal status, follows up, and downweights completed promises', async () => {
+    const { store } = await createStore()
+    const now = Date.parse('2026-12-13T12:00:00+08:00')
+    const day = 86_400_000
+    const open = await store.write({
+      type: 'promise',
+      level: 3,
+      description: '明天交房租',
+      body: '用户明天要交房租。',
+      status: 'active',
+      source: 'manual',
+      dueAt: now + day,
+      temporalStatus: 'scheduled',
+      temporalExpression: '明天',
+      timezone: 'Asia/Shanghai',
+    })
+    const done = await store.write({
+      type: 'promise',
+      level: 3,
+      description: '上周交房租',
+      body: '用户上周已经交过房租。',
+      status: 'active',
+      source: 'manual',
+      dueAt: now - 7 * day,
+      temporalStatus: 'done',
+      temporalCompletedAt: now - 7 * day,
+    })
+    const event = await store.write({
+      type: 'event',
+      description: '昨天面试',
+      body: '用户昨天去面试了。',
+      status: 'active',
+      source: 'manual',
+      eventAt: now - day,
+      validFrom: now - day,
+      temporalStatus: 'scheduled',
+      temporalPrecision: 'day',
+    })
+    const state = await store.write({
+      type: 'state',
+      description: '这周出差',
+      body: '用户这周在出差。',
+      status: 'active',
+      source: 'manual',
+      validFrom: now - day,
+      validUntil: now - 1000,
+      temporalStatus: 'scheduled',
+    })
+
+    expect((await store.followUps(now)).map(entry => entry.id)).toEqual([open.id])
+    expect((await store.read(event.id))?.temporalStatus).toBe('done')
+    expect((await store.read(state.id))?.temporalStatus).toBe('expired')
+
+    const results = await store.search({ text: '房租', now, limit: 10, includeWeakMatches: true })
+    expect(results[0]?.memory.id).toBe(open.id)
+    expect(results.find(item => item.memory.id === done.id)?.score)
+      .toBeLessThan(results[0]?.score ?? 0)
+
+    const completed = await store.setTemporalStatus(open.id, 'done', now)
+    expect(completed?.temporalStatus).toBe('done')
+    expect(await store.followUps(now)).toEqual([])
+  })
+
+  it('advances recurring reminders instead of closing the series', async () => {
+    const { store } = await createStore()
+    const now = Date.parse('2026-12-18T21:00:00+08:00')
+    const entry = await store.write({
+      type: 'promise',
+      description: '每周五复盘',
+      body: '用户希望每周五晚上八点复盘。',
+      status: 'active',
+      source: 'manual',
+      dueAt: Date.parse('2026-12-18T20:00:00+08:00'),
+      temporalStatus: 'scheduled',
+      recurrence: { frequency: 'weekly', interval: 1 },
+      timezone: 'Asia/Shanghai',
+    })
+
+    expect(await store.refreshTemporalStatuses(now)).toBe(1)
+    const advanced = await store.read(entry.id)
+    expect(advanced?.temporalStatus).toBe('scheduled')
+    expect(advanced?.dueAt).toBe(Date.parse('2026-12-25T20:00:00+08:00'))
+  })
+
+})
+
+describe('layered recall and FTS pagination', () => {
+  it('finds old memories beyond 500 rows and pages search results', async () => {
+    const { store } = await createStore()
+    const old = await store.write({
+      type: 'identity',
+      level: 3,
+      description: '用户是幕墙工程师',
+      body: '用户做了九年幕墙设计和施工。',
+      importance: 0.9,
+      source: 'manual',
+    })
+    for (let index = 0; index < 520; index += 1) {
+      await store.write({
+        type: 'other',
+        description: `日常记录${index}`,
+        body: `第${index}条普通日常记录，内容各不相同。`,
+        source: 'manual',
+      })
+    }
+    const found = await store.search({ text: '幕墙工程师', limit: 5 })
+    expect(found.map(item => item.memory.id)).toContain(old.id)
+
+    const page1 = await store.list({ status: 'all', query: '日常记录', limit: 10, offset: 0 })
+    const page2 = await store.list({ status: 'all', query: '日常记录', limit: 10, offset: 10 })
+    expect(page1).toHaveLength(10)
+    expect(page2).toHaveLength(10)
+    expect(new Set([...page1, ...page2].map(entry => entry.id)).size).toBe(20)
+    expect(await store.count({ status: 'all', query: '日常记录' })).toBe(520)
+  })
+
+  it('does not let unrelated core memories crowd out topic memories', async () => {
+    const { store } = await createStore()
+    for (let index = 0; index < 6; index += 1) {
+      await store.write({
+        type: 'identity',
+        level: 3,
+        description: `核心事实${index}`,
+        body: `与当前话题无关的核心事实${index}。`,
+        importance: 0.95,
+        source: 'manual',
+      })
+    }
+    const topic = await store.write({
+      type: 'preference',
+      description: '喜欢无糖乌龙茶',
+      body: '用户累了会喝无糖乌龙茶。',
+      tags: ['乌龙茶'],
+      source: 'manual',
+    })
+    const results = await store.search({ text: '乌龙茶', limit: 4 })
+    expect(results[0]?.memory.id).toBe(topic.id)
+    expect(results.filter(item => item.layer === 'core').length).toBeLessThanOrEqual(2)
+  })
+
+  it('uses recent context for referential questions', async () => {
+    const { store } = await createStore()
+    const entry = await store.write({
+      type: 'event',
+      description: '下周二面试',
+      body: '用户下周二要去面试新工作。',
+      tags: ['面试', '工作'],
+      source: 'manual',
+    })
+    const results = await store.search({
+      text: '那件事后来呢',
+      contextText: '我下周二有个面试，有点紧张',
+      limit: 5,
+    })
+    expect(results.map(item => item.memory.id)).toContain(entry.id)
+  })
+
+  it('shares only opted-in profile facts across characters and expires stale candidates', async () => {
+    const { database, store } = await createStore()
+    await store.write({
+      type: 'profile',
+      description: '住在重庆',
+      body: '用户住在重庆。',
+      shared: true,
+      source: 'manual',
+    })
+    await store.write({
+      type: 'preference',
+      description: '喜欢乌龙茶',
+      body: '用户喜欢乌龙茶。',
+      shared: true,
+      source: 'manual',
+    })
+    const other = new SqliteMemoryStore(database, { characterId: 'second' })
+    const shared = other.sharedProfileMemories()
+    expect(shared.map(entry => entry.description)).toEqual(['住在重庆'])
+
+    const stale = await store.write({
+      type: 'other',
+      description: '很久没确认的候选',
+      body: '一条候选记忆。',
+      status: 'candidate',
+      source: 'manual',
+      createdAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+    })
+    expect(stale.status).toBe('candidate')
+    const listed = await store.list({ status: 'all', limit: 50 })
+    expect(listed.map(entry => entry.id)).not.toContain(stale.id)
   })
 })

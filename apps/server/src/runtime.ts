@@ -11,6 +11,9 @@ import { MemoryExtractor } from './memory/extractor'
 import { SqliteMemoryStore } from './memory/sqlite-store'
 import { SqliteRelationshipStore } from './relationship/sqlite-store'
 import { SpeechService } from './speech/service'
+import { ModelUsageStore } from './usage'
+import { buildCustomCard } from './character/custom'
+import type { CustomCharacterInput } from './character/custom'
 
 import type { Context } from 'hono'
 
@@ -47,6 +50,7 @@ export interface CharacterRuntime {
   speech: SpeechService
   runtime: OpenAICompatibleRuntime
   compactor: ContextCompactorLike
+  usageStore: ModelUsageStore
 }
 
 /** Per-request bundle the routes read. */
@@ -84,6 +88,10 @@ export interface CharacterHubLike {
   list(): CharacterSummary[]
   resolve(characterId: string | null | undefined): AppRuntime
   close?(): void
+  customCards?(): CharacterCard[]
+  upsertCustomCard?(input: CustomCharacterInput): CharacterCard
+  deleteCustomCard?(id: string): boolean
+  cardById?(id: string): CharacterCard | undefined
 }
 
 /**
@@ -113,7 +121,7 @@ export class CharacterHub implements CharacterHubLike {
   private readonly legacyJsonPath: string | undefined
   private readonly runtimes = new Map<string, CharacterRuntime>()
   /** Built-in cards plus any local, unpublished ones. */
-  private readonly characters: readonly CharacterCard[]
+  private characters: CharacterCard[]
   private readonly lifePresets: Partial<Record<LifePreset, LifeTemplateSet>>
   private readonly conversationStore: SqliteConversationStore
   private readonly attachmentStore: AttachmentStoreLike
@@ -148,6 +156,7 @@ export class CharacterHub implements CharacterHubLike {
     this.config = options.config
     this.legacyJsonPath = options.legacyJsonPath
     this.characters = [...CHARACTERS, ...(options.localCharacters ?? [])]
+    this.loadCustomCards()
     this.lifePresets = options.localPresets ?? {}
     this.defaultCharacter = this.find(options.config.characterId)
     this.conversationStore = new SqliteConversationStore(options.database)
@@ -182,6 +191,66 @@ export class CharacterHub implements CharacterHubLike {
     return this.characters.map(character => character.id)
   }
 
+  private loadCustomCards(): void {
+    try {
+      const rows = this.database.prepare(
+        'SELECT card_json FROM custom_characters ORDER BY created_at ASC',
+      ).all() as Array<{ card_json: string }>
+      for (const row of rows) {
+        try {
+          const card = JSON.parse(row.card_json) as CharacterCard
+          if (card?.id && card?.name && !this.characters.some(item => item.id === card.id))
+            this.characters.push(card)
+        }
+        catch { /* skip malformed card */ }
+      }
+    }
+    catch { /* table may not exist in hand-built test databases */ }
+  }
+
+  customCards(): CharacterCard[] {
+    const builtin = new Set(CHARACTERS.map(card => card.id))
+    return this.characters.filter(card => !builtin.has(card.id))
+  }
+
+  cardById(id: string): CharacterCard | undefined {
+    return this.characters.find(card => card.id === id)
+  }
+
+  upsertCustomCard(input: CustomCharacterInput): CharacterCard {
+    const card = buildCustomCard(input)
+    if (CHARACTERS.some(item => item.id === card.id))
+      throw new Error('内置角色不能覆盖，换个 id。')
+    const now = Date.now()
+    this.database.prepare(`
+      INSERT INTO custom_characters (id, card_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET card_json = excluded.card_json, updated_at = excluded.updated_at
+    `).run(card.id, JSON.stringify(card), now, now)
+    const index = this.characters.findIndex(item => item.id === card.id)
+    if (index >= 0)
+      this.characters[index] = card
+    else
+      this.characters.push(card)
+    // Drop cached runtime so the edited persona takes effect immediately.
+    this.runtimes.delete(card.id)
+    return card
+  }
+
+  deleteCustomCard(id: string): boolean {
+    if (CHARACTERS.some(item => item.id === id))
+      return false
+    const existing = this.database.prepare(
+      'SELECT id FROM custom_characters WHERE id = ?',
+    ).get(id) as { id?: string } | undefined
+    if (!existing)
+      return false
+    this.database.prepare('DELETE FROM custom_characters WHERE id = ?').run(id)
+    this.characters = this.characters.filter(card => card.id !== id)
+    this.runtimes.delete(id)
+    return true
+  }
+
   list(): CharacterSummary[] {
     return this.characters.map(character => ({
       id: character.id,
@@ -198,8 +267,10 @@ export class CharacterHub implements CharacterHubLike {
 
   /** Speech services own Edge sockets / Azure token caches; close them all. */
   close(): void {
-    for (const runtime of this.runtimes.values())
+    for (const runtime of this.runtimes.values()) {
+      runtime.memoryExtractor.close()
       runtime.speech.close()
+    }
   }
 
   private create(character: CharacterCard): CharacterRuntime {
@@ -222,15 +293,22 @@ export class CharacterHub implements CharacterHubLike {
       character.lifeTemplate
         ?? (character.lifePreset ? this.lifePresets[character.lifePreset] : undefined),
     )
+    const usageStore = new ModelUsageStore(this.database, character.id)
     const memoryExtractor = new MemoryExtractor({
       ...(this.client ? { client: this.client } : {}),
       model: config.memoryExtractionModel || config.openaiModel,
       memoryStore,
       enabled: config.memoryExtractionEnabled,
       maxCandidates: config.memoryExtractionMaxCandidates,
+      batchSize: config.memoryExtractionBatchSize,
+      idleMs: config.memoryExtractionIdleMs,
       relationshipStore,
       characterId: character.id,
+      database: this.database,
+      usageStore,
     })
+    // Resume extraction jobs a previous process left pending/running.
+    memoryExtractor.start()
     const speech = new SpeechService({
       provider: config.ttsProvider,
       defaultVoice: config.ttsVoice || character.defaultVoice || '',
@@ -243,9 +321,11 @@ export class CharacterHub implements CharacterHubLike {
     const runtime = new OpenAICompatibleRuntime({
       ...(this.client ? { client: this.client } : {}),
       defaultModel: config.openaiModel,
+      fallbackModel: config.fallbackModel,
       memoryStore,
       memoryToolsEnabled: config.enableMemoryTools,
       baseURL: config.openaiBaseUrl,
+      usageStore,
     })
     const compactor = new OpenAIContextCompactor({
       ...(this.client ? { client: this.client } : {}),
@@ -257,6 +337,7 @@ export class CharacterHub implements CharacterHubLike {
       targetTokens: config.contextTargetTokens,
       keepRecentMessages: config.keepRecentMessages,
       summaryMaxTokens: config.summaryMaxTokens,
+      usageStore,
     })
 
     return {
@@ -268,6 +349,7 @@ export class CharacterHub implements CharacterHubLike {
       speech,
       runtime,
       compactor,
+      usageStore,
     }
   }
 }

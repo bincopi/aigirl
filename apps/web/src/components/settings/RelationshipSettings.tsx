@@ -1,4 +1,10 @@
+import { useEffect, useState } from 'react'
+
 import { Heart } from 'lucide-react'
+
+import type { LifeTodaySnapshot, MemoryEntry } from '@aigirl/shared'
+
+import { fetchLifeToday, fetchMemoryPage } from '../../lib/api'
 
 import { RELATIONSHIP_STAGE_LABELS } from '@aigirl/shared'
 
@@ -15,6 +21,26 @@ export function RelationshipSettings() {
   const guide = health?.character.stageGuide
   const relationship = useRelationshipStore(state => state.snapshot)
   const loading = useRelationshipStore(state => state.loading)
+  const [today, setToday] = useState<LifeTodaySnapshot | null>(null)
+  const [experiences, setExperiences] = useState<MemoryEntry[]>([])
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchLifeToday().then((snapshot) => {
+      if (!cancelled)
+        setToday(snapshot)
+    }).catch(() => undefined)
+    void fetchMemoryPage({ limit: 200 }).then((page) => {
+      if (!cancelled) {
+        setExperiences(page.entries
+          .filter(entry => entry.status === 'active'
+            && (entry.type === 'event' || entry.type === 'relationship'))
+          .sort((left, right) => (right.eventAt ?? right.createdAt) - (left.eventAt ?? left.createdAt))
+          .slice(0, 10))
+      }
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [character.id])
   const error = useRelationshipStore(state => state.error)
 
   if (!relationship) {
@@ -60,6 +86,37 @@ export function RelationshipSettings() {
           )
         })}
       </div>
+
+      {today && (
+        <div className="affinity-card">
+          <div className="affinity-card-head">
+            <span className="affinity-stage">她今天</span>
+          </div>
+          {today.current && <p>现在：{today.current.title}</p>}
+          {today.recentEvents.length > 0
+            ? today.recentEvents.map(event => (
+                <p key={event.id}>{event.summary || event.title}</p>
+              ))
+            : <p>今天还没有什么特别想分享的。</p>}
+          {(today.pastDays ?? []).map(day => (
+            <p key={day.date}><small>{day.date}</small> {day.summary}</p>
+          ))}
+        </div>
+      )}
+
+      {experiences.length > 0 && (
+        <div className="affinity-card">
+          <div className="affinity-card-head">
+            <span className="affinity-stage">共同经历</span>
+          </div>
+          {experiences.map(entry => (
+            <p key={entry.id}>
+              <small>{new Date(entry.eventAt ?? entry.createdAt).toLocaleDateString('zh-CN')}</small>
+              {' '}{entry.description}
+            </p>
+          ))}
+        </div>
+      )}
 
       <div className="settings-note">
         {(character.relationship?.note

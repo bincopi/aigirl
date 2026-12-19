@@ -11,7 +11,7 @@ import {
   pruneContext,
 } from '@aigirl/shared'
 
-import { compactContext, streamChat } from '../lib/api'
+import { compactContext, deleteConversationHistory, streamChat } from '../lib/api'
 import { restoreActiveCharacterId, setActiveCharacterId } from '../lib/active-character'
 import { createLocalConversationStore, INITIAL_RENDER_COUNT, recoverConversationFromServer } from '../lib/conversation'
 import { createLocalConversationContextStore } from '../lib/conversation-context'
@@ -147,8 +147,18 @@ interface ChatState {
    * for the older messages so they can be prepended in one batch.
    */
   truncatedHistory: boolean
+  /** Message a memory source jump wants the panel to highlight. */
+  highlightedMessageId: string | null
   /** Prepend the messages that were left out of the first paint. */
   revealEarlierMessages: () => Promise<void>
+  toggleFavorite: (messageId: string) => Promise<void>
+  queuedCount: number
+  regenerateLast: () => Promise<void>
+  editAndResend: (messageId: string, content: string) => Promise<void>
+  deleteSingleMessage: (messageId: string) => Promise<void>
+  /** Locate a source message in the current transcript; false if it is elsewhere. */
+  jumpToMessage: (messageId: string) => boolean
+  clearHighlightedMessage: () => void
   /** Adopt a different character and reload her transcript. */
   useCharacter: (character: CharacterCard) => Promise<void>
   hydrate: () => Promise<void>
@@ -167,6 +177,11 @@ interface ChatState {
   compactNow: () => Promise<void>
   clearContextSummary: () => Promise<void>
   clearContextWarning: () => void
+  /** Start a fresh local transcript; older server conversations remain recoverable. */
+  startNewConversation: () => Promise<void>
+  /** Delete this character's server history and attachments, then start fresh locally. */
+  deleteHistory: () => Promise<{ attachmentFailures: number }>
+  /** @deprecated Use startNewConversation; kept for existing callers. */
   clear: () => Promise<void>
   setEmotion: (emotion: EmotionName) => void
 }
@@ -182,6 +197,8 @@ let hydrating = false
  * click or a fast retry could otherwise start two turns inside that window.
  */
 let dispatchBusy = false
+/** Messages sent while she is still replying; merged into one next turn. */
+const queuedSends: Array<{ content: string, attachments?: ChatAttachment[] | undefined }> = []
 
 export const useChatStore = create<ChatState>((set, get) => {
   /**
@@ -444,6 +461,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     contextWarning: null,
     character: session.character,
     truncatedHistory: false,
+    queuedCount: 0,
+    highlightedMessageId: null,
 
     async useCharacter(character) {
       // Comparing against the store, not the module session: after hydration
@@ -543,30 +562,177 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     async revealEarlierMessages() {
-      if (!get().truncatedHistory || hydrating || get().streaming)
+      if (hydrating || get().streaming)
         return
       const earlier = takeHeldMessages()
-      if (!earlier)
+      if (earlier) {
+        const earlierIds = new Set(earlier.map(message => message.id))
+        set(state => ({
+          messages: [...earlier, ...state.messages.filter(message => !earlierIds.has(message.id))],
+          truncatedHistory: true,
+        }))
         return
-      const earlierIds = new Set(earlier.map(message => message.id))
-      // Anything said while the tail was on screen stays; only the older head is
-      // prepended, so revealing never drops a message sent in the meantime.
+      }
+      // Beyond the local 300: page older history from the server by cursor.
+      const oldest = get().messages[0]
+      if (!oldest)
+        return
+      try {
+        const { fetchMessagePage } = await import('../lib/api')
+        const page = await fetchMessagePage({
+          conversationId: get().conversationId || undefined,
+          beforeAt: oldest.createdAt,
+          beforeId: oldest.id,
+          limit: 100,
+        })
+        if (page.messages.length === 0) {
+          set({ truncatedHistory: false })
+          return
+        }
+        const known = new Set(get().messages.map(message => message.id))
+        set(state => ({
+          messages: [
+            ...page.messages.filter(message => !known.has(message.id)),
+            ...state.messages,
+          ],
+          truncatedHistory: page.nextCursor !== null,
+        }))
+      }
+      catch {
+        set({ truncatedHistory: false })
+      }
+    },
+
+    async toggleFavorite(messageId) {
+      const message = get().messages.find(item => item.id === messageId)
+      if (!message)
+        return
+      const favorite = !message.favorite
       set(state => ({
-        messages: [...earlier, ...state.messages.filter(message => !earlierIds.has(message.id))],
-        truncatedHistory: false,
+        messages: state.messages.map(item => item.id === messageId
+          ? { ...item, favorite }
+          : item),
       }))
+      try {
+        const { setMessageFavorite } = await import('../lib/api')
+        await setMessageFavorite(messageId, favorite)
+      }
+      catch {
+        set(state => ({
+          messages: state.messages.map(item => item.id === messageId
+            ? { ...item, favorite: !favorite }
+            : item),
+        }))
+      }
+    },
+
+    jumpToMessage(messageId) {
+      if (get().messages.some(message => message.id === messageId)) {
+        set({ highlightedMessageId: messageId })
+        return true
+      }
+      const earlier = heldMessages
+      if (earlier?.some(message => message.id === messageId)) {
+        const earlierIds = new Set(earlier.map(message => message.id))
+        heldMessages = undefined
+        set(state => ({
+          messages: [...earlier, ...state.messages.filter(message => !earlierIds.has(message.id))],
+          truncatedHistory: false,
+          highlightedMessageId: messageId,
+        }))
+        return true
+      }
+      return false
+    },
+
+    clearHighlightedMessage() {
+      set({ highlightedMessageId: null })
     },
 
     async send(content, attachments) {
-      if (dispatchBusy || get().streaming || get().compacting)
+      if (dispatchBusy || get().streaming || get().compacting) {
+        // Consecutive messages merge into one understood turn instead of
+        // being dropped while she replies.
+        if (content.trim() || attachments?.length) {
+          queuedSends.push({ content, ...(attachments?.length ? { attachments } : {}) })
+          set({ queuedCount: queuedSends.length })
+        }
         return
+      }
       dispatchBusy = true
       try {
         await runSend({ content, ...(attachments?.length ? { attachments } : {}) })
+        while (queuedSends.length > 0 && !get().streaming) {
+          const queued = queuedSends.splice(0)
+          set({ queuedCount: 0 })
+          const merged = queued.map(item => item.content.trim()).filter(Boolean).join('\n')
+          const files = queued.flatMap(item => item.attachments ?? [])
+          await runSend({ content: merged, ...(files.length ? { attachments: files } : {}) })
+        }
       }
       finally {
         dispatchBusy = false
       }
+    },
+
+    async regenerateLast() {
+      if (dispatchBusy || get().streaming || get().compacting)
+        return
+      const messages = get().messages
+      const lastUserIndex = messages.map(message => message.role).lastIndexOf('user')
+      if (lastUserIndex < 0)
+        return
+      const userMessage = messages[lastUserIndex]!
+      const kept = messages.slice(0, lastUserIndex + 1)
+      set({ messages: kept })
+      await session.conversations.save(kept)
+      dispatchBusy = true
+      try {
+        await runSend({
+          content: userMessage.content,
+          ...(userMessage.attachments?.length ? { attachments: userMessage.attachments } : {}),
+          resend: { ...userMessage, replyStatus: 'pending' },
+        })
+      }
+      finally {
+        dispatchBusy = false
+      }
+    },
+
+    async editAndResend(messageId, content) {
+      if (dispatchBusy || get().streaming || get().compacting || !content.trim())
+        return
+      const messages = get().messages
+      const index = messages.findIndex(message => message.id === messageId)
+      const original = messages[index]
+      if (!original || original.role !== 'user')
+        return
+      const edited = { ...original, content: content.trim(), replyStatus: 'pending' as const }
+      const kept = [...messages.slice(0, index), edited]
+      set({ messages: kept })
+      await session.conversations.save(kept)
+      dispatchBusy = true
+      try {
+        await runSend({
+          content: edited.content,
+          ...(edited.attachments?.length ? { attachments: edited.attachments } : {}),
+          resend: edited,
+        })
+      }
+      finally {
+        dispatchBusy = false
+      }
+    },
+
+    async deleteSingleMessage(messageId) {
+      const next = get().messages.filter(message => message.id !== messageId)
+      set({ messages: next })
+      await session.conversations.save(next)
+      try {
+        const { deleteMessage } = await import('../lib/api')
+        await deleteMessage(messageId)
+      }
+      catch { /* local copy already removed; server row may already be gone */ }
     },
 
     async retryFailed(messageId) {
@@ -670,15 +836,17 @@ export const useChatStore = create<ChatState>((set, get) => {
       set({ contextWarning: null })
     },
 
-    async clear() {
+    async startNewConversation() {
       abortController?.abort()
       abortController = null
       stopReplySpeech()
+      heldMessages = undefined
       const messages = initialMessages(session.character)
       const conversationId = session.ids.reset()
       set({
         messages,
         conversationId,
+        hydrated: true,
         streaming: false,
         speaking: false,
         emotion: DEFAULT_EMOTION,
@@ -687,10 +855,23 @@ export const useChatStore = create<ChatState>((set, get) => {
         context: null,
         compacting: false,
         contextWarning: null,
+        truncatedHistory: false,
       })
       await session.conversations.clear()
       await session.contexts.clear()
       await session.conversations.save(messages)
+    },
+
+    async deleteHistory() {
+      // Server first: if the request fails, the local transcript stays put
+      // instead of looking deleted while the recoverable copy survives.
+      const result = await deleteConversationHistory()
+      await get().startNewConversation()
+      return { attachmentFailures: result.attachmentFailures }
+    },
+
+    async clear() {
+      await get().startNewConversation()
     },
 
     setEmotion(emotion) {

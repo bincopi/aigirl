@@ -1,33 +1,67 @@
 import type { CharacterCard, MemoryEntry, RelationshipSnapshot } from '@aigirl/shared'
-import { stageLabelFor } from '@aigirl/shared'
+import { estimateTokens, stageLabelFor } from '@aigirl/shared'
 
-export function formatMemoryIndex(entries: MemoryEntry[]): string {
+import { formatTemporalForPrompt } from './memory/temporal'
+
+export function memoryAlias(index: number): string {
+  return `m${index + 1}`
+}
+
+/**
+ * Token-budgeted memory context: short aliases instead of UUIDs, descriptions
+ * capped, and the most relevant bodies injected directly so the model rarely
+ * needs a read_memory round trip (which resends the whole context).
+ */
+export function formatMemoryIndex(entries: MemoryEntry[], tokenBudget = 400): string {
   if (entries.length === 0)
     return '记忆索引为空。'
 
-  const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
-    month: 'numeric',
-    day: 'numeric',
-    timeZone: 'Asia/Shanghai',
+  const now = Date.now()
+  const lines = ['记忆索引（id 是本轮短编号）：']
+  entries.forEach((entry, index) => {
+    const time = formatTemporalForPrompt(entry, now)
+    const description = entry.description.slice(0, 60)
+    lines.push(`- ${memoryAlias(index)} [${entry.type} L${entry.level}${time}]: ${description}`)
   })
-
-  return [
-    '记忆索引：',
-    ...entries.map((entry) => {
-      const timedTypes = entry.type === 'event' || entry.type === 'state' || entry.type === 'promise'
-      const time = timedTypes && entry.validFrom
-        ? ` @${dateFormatter.format(new Date(entry.validFrom))}`
-        : ''
-      return `- ${entry.id} [${entry.type} L${entry.level}${time}]: ${entry.description}`
-    }),
-  ].join('\n')
+  let text = lines.join('\n')
+  const bodyLines: string[] = []
+  for (const [index, entry] of entries.slice(0, 3).entries()) {
+    const body = entry.body.trim().slice(0, 180)
+    if (!body || body === entry.description.trim())
+      continue
+    const line = `- ${memoryAlias(index)} 正文：${body}`
+    const candidate = `${text}\n${bodyLines.length === 0 ? '最相关记忆正文（可直接使用）：\n' : ''}${[...bodyLines, line].join('\n')}`
+    if (estimateTokens(candidate) > tokenBudget)
+      break
+    bodyLines.push(line)
+  }
+  if (bodyLines.length > 0)
+    text = `${text}\n最相关记忆正文（可直接使用）：\n${bodyLines.join('\n')}`
+  // Hard cap: drop index lines from the end rather than blowing the budget.
+  while (estimateTokens(text) > tokenBudget && text.includes('\n- m')) {
+    const cut = text.lastIndexOf('\n- m')
+    text = text.slice(0, cut)
+  }
+  return text
 }
 
-export function formatCurrentTime(now = new Date()): string {
+export function validTimezone(value: string | undefined): string {
+  if (!value)
+    return 'Asia/Shanghai'
+  try {
+    new Intl.DateTimeFormat('zh-CN', { timeZone: value })
+    return value
+  }
+  catch {
+    return 'Asia/Shanghai'
+  }
+}
+
+export function formatCurrentTime(now = new Date(), timezone = 'Asia/Shanghai'): string {
   return new Intl.DateTimeFormat('zh-CN', {
     dateStyle: 'full',
     timeStyle: 'short',
-    timeZone: 'Asia/Shanghai',
+    timeZone: validTimezone(timezone),
   }).format(now)
 }
 
@@ -60,11 +94,11 @@ export function formatGapToNext(now: Date, nextStartAt: number | undefined): str
   return `离下一件事（${nextClock}）还有 ${minutes} 分钟，这段时间空着，做自己的事就好，不需要出门。`
 }
 
-export function formatTimeOfDay(now = new Date()): string {
+export function formatTimeOfDay(now = new Date(), timezone = 'Asia/Shanghai'): string {
   const hour = Number(new Intl.DateTimeFormat('zh-CN', {
     hour: '2-digit',
     hour12: false,
-    timeZone: 'Asia/Shanghai',
+    timeZone: validTimezone(timezone),
   }).formatToParts(now).find(part => part.type === 'hour')?.value ?? 0)
 
   if (hour >= 5 && hour < 8)
@@ -104,7 +138,7 @@ export function formatTimeGap(milliseconds: number): string {
   return `约 ${Math.floor(days / 7)} 周`
 }
 
-export function formatMessageTimestamp(createdAt: number): string {
+export function formatMessageTimestamp(createdAt: number, timezone = 'Asia/Shanghai'): string {
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric',
     day: 'numeric',
@@ -112,13 +146,14 @@ export function formatMessageTimestamp(createdAt: number): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-    timeZone: 'Asia/Shanghai',
+    timeZone: validTimezone(timezone),
   }).format(new Date(createdAt))
 }
 
 export function buildSystemPrompt(input: {
   character: CharacterCard
   memories: MemoryEntry[]
+  memoryTokenBudget?: number | undefined
   summary?: string | undefined
   userName?: string | undefined
   now?: Date | undefined
@@ -147,16 +182,22 @@ export function buildSystemPrompt(input: {
    * an image she never received when the model has no vision.
    */
   hasAttachments?: boolean | undefined
+  userTimezone?: string | undefined
 }): string {
   const name = input.userName?.trim() || '你'
   const now = input.now ?? new Date()
+  const userTimezone = validTimezone(input.userTimezone)
+  const characterTimezone = validTimezone(input.character.timezone)
   const timeContext = [
-    `- 当前时间：${formatCurrentTime(now)}（${formatTimeOfDay(now)}）`,
+    `- 对方当前时间：${formatCurrentTime(now, userTimezone)}（${formatTimeOfDay(now, userTimezone)}，${userTimezone}）`,
+    ...(characterTimezone !== userTimezone
+      ? [`- 你所在时区当前时间：${formatCurrentTime(now, characterTimezone)}（${formatTimeOfDay(now, characterTimezone)}，${characterTimezone}）`]
+      : []),
   ]
 
   if (input.lastInteractionAt) {
     timeContext.push(
-      `- 上次聊天：${formatCurrentTime(new Date(input.lastInteractionAt))}（${formatTimeOfDay(new Date(input.lastInteractionAt))}）`,
+      `- 上次聊天：${formatCurrentTime(new Date(input.lastInteractionAt), userTimezone)}（${formatTimeOfDay(new Date(input.lastInteractionAt), userTimezone)}）`,
       `- 距离上次聊天：${formatTimeGap(input.elapsedMs ?? Math.max(0, now.getTime() - input.lastInteractionAt))}`,
     )
   }
@@ -272,6 +313,6 @@ export function buildSystemPrompt(input: {
     }
   }
 
-  parts.push('', formatMemoryIndex(input.memories))
+  parts.push('', formatMemoryIndex(input.memories, input.memoryTokenBudget ?? 400))
   return parts.join('\n')
 }
